@@ -1,89 +1,75 @@
-FedWell: Personalized Digital Wellbeing Research
+# FedWell
 
-FedWell is a research-oriented project exploring personalized and uncertainty-aware behavioural drift detection for digital wellbeing using smartphone behavioural data.
+**Personalized Digital Wellbeing and Behavioural Drift Research**
 
-The project builds on an Android application called DigitalWellbeing, which provides the foundation for collecting daily wellbeing-related inputs and exploring smartphone usage patterns.
+FedWell is a research-oriented project investigating personalized machine learning for detecting changes in smartphone behavioural patterns, with a focus on data quality, prediction uncertainty, and digital wellbeing.
 
-Project Vision
+The project builds on **DigitalWellbeing**, an Android application that provides the foundation for collecting daily questionnaire responses and exploring smartphone usage patterns.
 
-Digital behaviour can change over time due to changing routines, workload, stress, and other contextual factors. FedWell aims to investigate whether personalized machine learning models can identify meaningful changes in an individual's behavioural patterns while accounting for missing data and prediction uncertainty.
+> **Status:** Early development. Android application foundation implemented; backend integration and research components in progress.
 
-Current Implementation
+---
 
-The Android application currently provides:
+## 1. Research Overview
 
-A dashboard for digital wellbeing.
+Digital behaviour can vary across individuals and change over time. FedWell aims to investigate whether personalized models can identify meaningful behavioural changes while accounting for incomplete data and uncertainty in model predictions.
 
-Screen-time usage data retrieval using Android usage statistics.
+### Research objectives
 
-A daily questionnaire with locally stored responses.
+- Investigate personalized behavioural drift detection.
+- Evaluate the effect of missing and low-quality data.
+- Explore uncertainty-aware predictions and cautious abstention.
+- Compare population-level and personalized models.
+- Investigate federated learning as a privacy-conscious training approach.
 
-A user interface for viewing wellbeing-related information.
+These are proposed research directions and will be evaluated experimentally.
 
-An Android application structure built with Kotlin and Jetpack Compose.
+## 2. Android Application
 
-Note: Screen-time measurements and other collected signals require further validation before they are used in research experiments.
+The current application is built with Kotlin and Jetpack Compose.
 
-Planned Research Components
+### Implemented foundation
 
-The following components are planned and are not yet claimed as implemented:
+- Digital wellbeing dashboard and navigation.
+- Screen-time retrieval through Android usage statistics.
+- Daily questionnaire with locally stored responses.
+- Basic wellbeing-related interface.
 
-Personalized behavioural drift detection.
+Screen-time measurements require further validation before use in research experiments.
 
-Data-quality and missing-data awareness.
+## 3. Technology Stack
 
-Uncertainty estimation and cautious prediction when confidence is low.
+| Component | Technology | Status |
+|---|---|---|
+| Android application | Kotlin, Jetpack Compose | Implemented foundation |
+| Usage statistics | Android UsageStatsManager | Initial implementation |
+| Backend | Supabase Edge Functions, PostgreSQL | Integration in progress |
+| Machine learning | Python, scikit-learn | Planned |
+| Federated learning | To be evaluated | Planned |
+| Version control | Git, GitHub | In use |
 
-Comparisons between population-level and personalized models.
+## 4. Development Roadmap
 
-Evaluation of federated learning approaches.
+- [x] Establish the Android application foundation.
+- [x] Create the GitHub repository and initial project documentation.
+- [ ] Complete and validate backend uploads.
+- [ ] Implement reliable upload retries and data export.
+- [ ] Establish participant consent, privacy safeguards, and research ethics.
+- [ ] Conduct a pilot study and assess data quality.
+- [ ] Establish baseline machine learning models.
+- [ ] Evaluate personalization and uncertainty estimation.
+- [ ] Investigate federated learning experiments.
 
-Research evaluation using appropriate participant-aware validation.
+## 5. Privacy and Ethics
 
-Technology Stack
+Digital wellbeing data may be sensitive. Any participant study must follow informed consent, data minimization, secure storage, and applicable institutional ethics requirements.
 
-Android: Kotlin, Jetpack Compose
+Participant records, device tokens, API secrets, and service-role keys must not be committed to the repository.
 
-Platform APIs: Android UsageStatsManager
+## 6. Limitations
 
-Backend (integration in progress): Supabase Edge Functions and PostgreSQL
+FedWell is a research project, not a clinical diagnostic system. Its outputs must not be interpreted as medical diagnoses. Research claims will depend on empirical evaluation and appropriate validation.
 
-Planned machine learning: Python and scikit-learn
+## License
 
-Planned research direction: Federated learning and uncertainty-aware prediction
-
-Version control: Git and GitHub
-
-Development Roadmap
-
-Complete and validate Android data collection.
-
-Integrate reliable backend uploads and data export.
-
-Establish participant consent, privacy safeguards, and an appropriate research protocol.
-
-Conduct a pilot study and assess data quality.
-
-Develop and evaluate baseline machine learning models.
-
-Investigate personalization, uncertainty estimation, and federated learning.
-
-Document experimental results and limitations.
-
-Privacy and Ethics
-
-Digital wellbeing data can be sensitive. Data collection and research participation should follow informed-consent requirements, data minimization, secure storage, and applicable institutional ethics procedures.
-
-Do not commit participant records, device tokens, API secrets, service-role keys, or other confidential information to this repository.
-
-Project Status
-
-Early development — Android foundation implemented; backend integration and research ML components are in progress.
-
-Disclaimer
-
-FedWell is a research project, not a clinical diagnostic system. Predictions or insights must not be interpreted as medical diagnoses.
-
-License
-
-No open-source license has been selected yet. All rights remain with the respective copyright holder unless a license is added.
+No open-source license has been selected yet.
