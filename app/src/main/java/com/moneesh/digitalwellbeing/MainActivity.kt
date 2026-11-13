@@ -1,4 +1,3 @@
-
 package com.moneesh.digitalwellbeing
 
 import android.content.Context
@@ -24,10 +23,15 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.WaterDrop
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -144,6 +148,72 @@ private fun DigitalWellbeingApp() {
         mutableStateOf(savedAnswers != null)
     }
 
+    val initialUploadInfo = remember {
+        QuestionnaireStorage.loadUploadStatus(context)
+    }
+    var uploadStatus by remember { mutableStateOf(initialUploadInfo.first) }
+    var uploadMessage by remember { mutableStateOf(initialUploadInfo.second) }
+    var isUploading by remember { mutableStateOf(false) }
+
+    var screenTimeData by remember {
+        mutableStateOf(ScreenTimeHelper.getTodayScreenTimeData(context))
+    }
+
+    fun refreshScreenTime() {
+        screenTimeData = ScreenTimeHelper.getTodayScreenTimeData(context)
+    }
+
+    // Automatically refresh screen-time when returning from Settings to app
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshScreenTime()
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose {
+            activity?.lifecycle?.removeObserver(observer)
+        }
+    }
+
+    fun triggerUpload(currentAnswers: List<Int>) {
+        if (isUploading) return
+        val currentScreenData = ScreenTimeHelper.getTodayScreenTimeData(context)
+        val deviceToken = BuildConfig.FEDWELL_DEVICE_TOKEN
+
+        if (deviceToken.length < 32) {
+            uploadStatus = "FAILED"
+            uploadMessage = "Device token is not configured in local.properties"
+            QuestionnaireStorage.saveUploadStatus(context, uploadStatus, uploadMessage)
+            return
+        }
+
+        if (currentScreenData.totalMinutes < 0L) {
+            uploadStatus = "FAILED"
+            uploadMessage = "Usage access permission required before cloud sync"
+            QuestionnaireStorage.saveUploadStatus(context, uploadStatus, uploadMessage)
+            return
+        }
+
+        isUploading = true
+        uploadStatus = "UPLOADING"
+        uploadMessage = "Syncing daily record with FedWell cloud..."
+
+        SupabaseUploader.uploadToday(
+            context = context,
+            deviceToken = deviceToken,
+            answers = currentAnswers,
+            screenMinutes = currentScreenData.totalMinutes,
+            appUsage = currentScreenData.appUsageMinutes
+        ) { success, msg ->
+            isUploading = false
+            uploadStatus = if (success) "SYNCED" else "FAILED"
+            uploadMessage = msg
+            QuestionnaireStorage.saveUploadStatus(context, uploadStatus, msg)
+        }
+    }
+
     var selectedTab by remember { mutableStateOf("Home") }
 
     MaterialTheme {
@@ -187,87 +257,88 @@ private fun DigitalWellbeingApp() {
                 transitionSpec = { fadeIn() togetherWith fadeOut() },
                 label = "pageTransition"
             ) { currentPage ->
-            when (currentPage) {
-                            "Questionnaire" -> QuestionnaireScreen(
-                                questionIndex = questionIndex,
-                                answers = answers,
-                                submitted = submitted,
-                                onAnswer = { value ->
-                                    answers = answers.toMutableList().also {
-                                        it[questionIndex] = value
-                                    }
-                                },
-                                onBack = {
-                                    if (questionIndex > 0) questionIndex--
-                                    else page = "Home"
-                                },
-                                onNext = {
-                                    if (questionIndex < questions.lastIndex) questionIndex++
-                                    else submitted = true
-                                },
-
-                                onFinish = {
-                                    QuestionnaireStorage.save(
-                                        context = context,
-                                        answers = answers
-                                    )
-                                    page = "Home"
-                                    selectedTab = "Home"
-                                }
-
+                when (currentPage) {
+                    "Questionnaire" -> QuestionnaireScreen(
+                        questionIndex = questionIndex,
+                        answers = answers,
+                        submitted = submitted,
+                        onAnswer = { value ->
+                            answers = answers.toMutableList().also {
+                                it[questionIndex] = value
+                            }
+                        },
+                        onBack = {
+                            if (questionIndex > 0) questionIndex--
+                            else page = "Home"
+                        },
+                        onNext = {
+                            if (questionIndex < questions.lastIndex) questionIndex++
+                            else submitted = true
+                        },
+                        onFinish = {
+                            // Always preserve the answers locally first.
+                            QuestionnaireStorage.save(
+                                context = context,
+                                answers = answers
                             )
-                            "Insights" -> InsightsScreen(
-                                answers = answers,
-                                submitted = submitted,
-                                onStart = {
-                                    questionIndex = 0
-                                    submitted = false
-                                    page = "Questionnaire"
-                                }
-                            )
-
-                else -> HomeScreen(
-                    submitted = submitted,
-                    answers = answers,
-                    onStart = {
-                        questionIndex = 0
-                        submitted = false
-                        page = "Questionnaire"
-                        selectedTab = "Check-in"
-                    },
-                    onInsights = {
-                        page = "Insights"
-                        selectedTab = "Insights"
-                    },
-                    onUsageAccess = {
-                        (context as? MainActivity)?.openUsageAccessSettings()
-                    }
-                )
-
-            }
-                    }
+                            submitted = true
+                            triggerUpload(answers)
+                            page = "Home"
+                            selectedTab = "Home"
+                        }
+                    )
+                    "Insights" -> InsightsScreen(
+                        answers = answers,
+                        submitted = submitted,
+                        screenTimeMinutes = screenTimeData.totalMinutes,
+                        appUsage = screenTimeData.appUsageMinutes,
+                        onStart = {
+                            questionIndex = 0
+                            submitted = false
+                            page = "Questionnaire"
+                        }
+                    )
+                    else -> HomeScreen(
+                        submitted = submitted,
+                        answers = answers,
+                        screenTimeMinutes = screenTimeData.totalMinutes,
+                        uploadStatus = uploadStatus,
+                        uploadMessage = uploadMessage,
+                        isUploading = isUploading,
+                        onRetryUpload = { triggerUpload(answers) },
+                        onStart = {
+                            questionIndex = 0
+                            submitted = false
+                            page = "Questionnaire"
+                            selectedTab = "Check-in"
+                        },
+                        onInsights = {
+                            page = "Insights"
+                            selectedTab = "Insights"
+                        },
+                        onUsageAccess = {
+                            (context as? MainActivity)?.openUsageAccessSettings()
+                        }
+                    )
                 }
+            }
         }
     }
+}
 
     @Composable
     private fun HomeScreen(
         submitted: Boolean,
         answers: List<Int>,
+        screenTimeMinutes: Long,
+        uploadStatus: String,
+        uploadMessage: String,
+        isUploading: Boolean,
+        onRetryUpload: () -> Unit,
         onStart: () -> Unit,
         onInsights: () -> Unit,
         onUsageAccess: () -> Unit
     ) {
-        val context = LocalContext.current
-
-        var screenTimeMinutes by remember {
-            mutableStateOf(-1L)
-        }
-
-        LaunchedEffect(Unit) {
-            screenTimeMinutes =
-                ScreenTimeHelper.getTodayScreenTimeMinutes(context)
-        }
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         ) {
@@ -331,28 +402,29 @@ private fun DigitalWellbeingApp() {
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "Connect your phone usage data",
+                                    text = if (screenTimeMinutes < 0) "Connect your phone usage data" else "Usage tracking active",
                                     color = Color.White.copy(alpha = .8f),
                                     fontSize = 12.sp
                                 )
-                                Spacer(Modifier.height(12.dp))
-                                Button(
-                                    onClick = onUsageAccess,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color.White,
-                                        contentColor = Navy
-                                    ),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Smartphone,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Enable screen-time access")
+                                if (screenTimeMinutes < 0) {
+                                    Spacer(Modifier.height(12.dp))
+                                    Button(
+                                        onClick = onUsageAccess,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color.White,
+                                            contentColor = Navy
+                                        ),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Smartphone,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Enable screen-time access")
+                                    }
                                 }
-
                             }
                             Icon(Icons.Default.Smartphone, null,
                                 tint = Color.White, modifier = Modifier.size(42.dp))
@@ -365,6 +437,81 @@ private fun DigitalWellbeingApp() {
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Cloud Sync Status Card
+                if (submitted) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = when (uploadStatus) {
+                                "SYNCED" -> Color(0xFFE8F5E9)
+                                "FAILED" -> Color(0xFFFFEBEE)
+                                else -> Color(0xFFE8EEF8)
+                            }
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isUploading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Blue
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = when (uploadStatus) {
+                                        "SYNCED" -> Icons.Default.CloudDone
+                                        "FAILED" -> Icons.Default.CloudOff
+                                        else -> Icons.Default.CloudQueue
+                                    },
+                                    contentDescription = null,
+                                    tint = when (uploadStatus) {
+                                        "SYNCED" -> Green
+                                        "FAILED" -> Color(0xFFD32F2F)
+                                        else -> Blue
+                                    },
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        isUploading -> "Syncing with FedWell cloud..."
+                                        uploadStatus == "SYNCED" -> "Daily record synced"
+                                        uploadStatus == "FAILED" -> "Cloud sync failed"
+                                        else -> "Daily record ready to sync"
+                                    },
+                                    color = Navy,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                if (uploadMessage.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = uploadMessage,
+                                        color = Muted,
+                                        fontSize = 12.sp,
+                                        maxLines = 2
+                                    )
+                                }
+                            }
+                            if (uploadStatus == "FAILED" && !isUploading) {
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(
+                                    onClick = onRetryUpload,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Retry", fontWeight = FontWeight.Bold, color = Blue)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Your daily check-in", fontSize = 21.sp, fontWeight = FontWeight.Bold,
@@ -603,6 +750,8 @@ private fun DigitalWellbeingApp() {
     private fun InsightsScreen(
         answers: List<Int>,
         submitted: Boolean,
+        screenTimeMinutes: Long,
+        appUsage: Map<String, Int>,
         onStart: () -> Unit
     ) {
         Column(
@@ -612,13 +761,41 @@ private fun DigitalWellbeingApp() {
         ) {
             Text("Your insights", color = Navy, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Text("A clear view of your digital wellbeing data.", color = Muted)
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White),
-                shape = RoundedCornerShape(22.dp)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(22.dp)
+            ) {
                 Column(Modifier.padding(20.dp)) {
-                    Text("SCREEN TIME", color = Blue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("TODAY'S SCREEN TIME", color = Blue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Spacer(Modifier.height(10.dp))
-                    Text("Not available yet", color = Navy, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                    Text("We'll connect Android usage statistics next.", color = Muted, fontSize = 13.sp)
+                    Text(
+                        text = if (screenTimeMinutes < 0) "Permission needed" else "${screenTimeMinutes / 60} h ${screenTimeMinutes % 60} min",
+                        color = Navy,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 24.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (screenTimeMinutes < 0) "Usage access permission required to display statistics." else "Calculated from active foreground app usage today.",
+                        color = Muted,
+                        fontSize = 13.sp
+                    )
+
+                    if (appUsage.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Text("TOP APPS TODAY", color = Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        Spacer(Modifier.height(8.dp))
+                        appUsage.entries.sortedByDescending { it.value }.take(5).forEach { (pkg, mins) ->
+                            val appName = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(appName, color = Navy, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text("$mins min", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
             }
             Text("Questionnaire summary", color = Navy, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -627,13 +804,13 @@ private fun DigitalWellbeingApp() {
                 ScoreTile("Perceived overuse", score(answers, 3))
                 ScoreTile("State FoMO", score(answers, 6))
             } else {
-                Text("Complete your first check-in to see your scores here.", color = Muted)
+                Text("Complete your daily check-in to see your scores here.", color = Muted)
                 Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
                     Text("Start check-in")
                 }
             }
             Text(
-                "Scores are exploratory and should not be interpreted as a diagnosis.",
+                "Scores are exploratory draft metrics and should not be interpreted as a clinical diagnosis.",
                 color = Muted, fontSize = 12.sp
             )
         }
@@ -648,6 +825,9 @@ private object QuestionnaireStorage {
     private const val PREFS = "digital_wellbeing_prefs"
     private const val KEY_ANSWERS = "daily_answers"
     private const val KEY_DATE = "submission_date"
+    private const val KEY_UPLOAD_STATUS = "daily_upload_status"
+    private const val KEY_UPLOAD_MESSAGE = "daily_upload_message"
+    private const val KEY_UPLOAD_DATE = "daily_upload_date"
 
     fun save(context: Context, answers: List<Int>) {
         val today = java.text.SimpleDateFormat(
@@ -689,5 +869,35 @@ private object QuestionnaireStorage {
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun saveUploadStatus(context: Context, status: String, message: String) {
+        val today = java.text.SimpleDateFormat(
+            "yyyy-MM-dd",
+            java.util.Locale.US
+        ).format(java.util.Date())
+
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_UPLOAD_STATUS, status)
+            .putString(KEY_UPLOAD_MESSAGE, message)
+            .putString(KEY_UPLOAD_DATE, today)
+            .apply()
+    }
+
+    fun loadUploadStatus(context: Context): Pair<String, String> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val today = java.text.SimpleDateFormat(
+            "yyyy-MM-dd",
+            java.util.Locale.US
+        ).format(java.util.Date())
+
+        if (prefs.getString(KEY_UPLOAD_DATE, null) != today) {
+            return Pair("IDLE", "")
+        }
+
+        val status = prefs.getString(KEY_UPLOAD_STATUS, "IDLE") ?: "IDLE"
+        val message = prefs.getString(KEY_UPLOAD_MESSAGE, "") ?: ""
+        return Pair(status, message)
     }
 }
