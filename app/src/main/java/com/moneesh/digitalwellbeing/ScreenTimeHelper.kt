@@ -1,3 +1,4 @@
+
 package com.moneesh.digitalwellbeing
 
 import android.app.AppOpsManager
@@ -17,8 +18,9 @@ data class ScreenTimeData(
 object ScreenTimeHelper {
 
     fun hasUsageAccess(context: Context): Boolean {
-        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
-            ?: return false
+        val appOps = context.getSystemService(
+            Context.APP_OPS_SERVICE
+        ) as? AppOpsManager ?: return false
 
         val mode = appOps.checkOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS,
@@ -29,19 +31,19 @@ object ScreenTimeHelper {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    /**
-     * Calculates today's screen time and per-app usage.
-     * Uses aggregated usage statistics for user-facing applications,
-     * filtering out system daemons, input methods, and background overlays.
-     * Clamps the result strictly within [0, 1440] and bounded by elapsed minutes today.
-     */
-    fun getTodayScreenTimeData(context: Context): ScreenTimeData {
+    @Suppress("DEPRECATION")
+    fun getTodayScreenTimeData(
+        context: Context
+    ): ScreenTimeData {
+
         if (!hasUsageAccess(context)) {
-            return ScreenTimeData(totalMinutes = -1L, appUsageMinutes = emptyMap())
+            return ScreenTimeData(-1L, emptyMap())
         }
 
-        val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return ScreenTimeData(totalMinutes = -1L, appUsageMinutes = emptyMap())
+        val manager = context.getSystemService(
+            Context.USAGE_STATS_SERVICE
+        ) as? UsageStatsManager
+            ?: return ScreenTimeData(-1L, emptyMap())
 
         val calendar = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
@@ -52,71 +54,147 @@ object ScreenTimeHelper {
 
         val startOfDay = calendar.timeInMillis
         val now = System.currentTimeMillis()
+
         if (now <= startOfDay) {
-            return ScreenTimeData(totalMinutes = 0L, appUsageMinutes = emptyMap())
+            return ScreenTimeData(0L, emptyMap())
         }
 
-        val maxAllowedMinutes = ((now - startOfDay) / 60_000L).coerceIn(0L, 1440L)
+        // Look back to reconstruct sessions crossing midnight.
+        calendar.add(Calendar.DAY_OF_YEAR, -1)
+        val queryStart = calendar.timeInMillis
 
-        val stats = usageStatsManager.queryAndAggregateUsageStats(startOfDay, now)
-        if (stats.isNullOrEmpty()) {
-            return ScreenTimeData(totalMinutes = 0L, appUsageMinutes = emptyMap())
-        }
+        val events = manager.queryEvents(queryStart, now)
+            ?: return ScreenTimeData(-1L, emptyMap())
 
-        val packageManager = context.packageManager
-        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val homePackage = try {
-            packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                ?.activityInfo?.packageName
-        } catch (_: Exception) {
-            null
-        }
+        val homeIntent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_HOME)
 
-        // System packages to exclude from screen-time counting
+        val homePackage = context.packageManager
+            .resolveActivity(
+                homeIntent,
+                PackageManager.MATCH_DEFAULT_ONLY
+            )?.activityInfo?.packageName
+
         val ignoredPackages = setOf(
+            "android",
             "com.android.systemui",
-            "com.google.android.inputmethod.latin",
-            "android"
+            "com.google.android.inputmethod.latin"
         )
 
-        val appUsageMap = mutableMapOf<String, Int>()
-        var totalForegroundMillis = 0L
+        val activeActivities =
+            mutableMapOf<String, MutableSet<String>>()
 
-        stats.values.forEach { usage ->
-            val pkg = usage.packageName
-            val time = usage.totalTimeInForeground
+        val appUsageMillis = mutableMapOf<String, Long>()
 
-            if (time > 0 && pkg != homePackage && pkg !in ignoredPackages) {
-                val hasLauncherIntent = try {
-                    packageManager.getLaunchIntentForPackage(pkg) != null
-                } catch (_: Exception) {
-                    false
+        var totalMillis = 0L
+        var lastTimestamp = queryStart
+        var screenInteractive = true
+        var deviceLocked = false
+
+        fun accumulate(until: Long) {
+
+            val from = maxOf(lastTimestamp, startOfDay)
+            val to = minOf(until, now)
+
+            if (to > from &&
+                screenInteractive &&
+                !deviceLocked
+            ) {
+                val activePackages = activeActivities
+                    .filter { (pkg, activities) ->
+                        activities.isNotEmpty() &&
+                                pkg != homePackage &&
+                                pkg !in ignoredPackages
+                    }.keys
+
+                if (activePackages.isNotEmpty()) {
+                    val duration = to - from
+
+                    // Count overlapping app usage only once
+                    // in the overall screen-time total.
+                    totalMillis += duration
+
+                    for (pkg in activePackages) {
+                        appUsageMillis[pkg] =
+                            (appUsageMillis[pkg] ?: 0L) +
+                                    duration
+                    }
+                }
+            }
+
+            lastTimestamp = maxOf(lastTimestamp, until)
+        }
+
+        val event = UsageEvents.Event()
+
+        while (events.hasNextEvent()) {
+
+            events.getNextEvent(event)
+
+            accumulate(event.timeStamp)
+
+            val pkg = event.packageName ?: ""
+            val activity = event.className ?: pkg
+
+            when (event.eventType) {
+
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (pkg.isNotEmpty()) {
+                        activeActivities
+                            .getOrPut(pkg) { mutableSetOf() }
+                            .add(activity)
+                    }
                 }
 
-                // Count user launchable apps or user-facing packages with active time
-                if (hasLauncherIntent || time >= 60_000L) {
-                    val minutes = (time / 60_000L).toInt()
-                    if (minutes > 0) {
-                        appUsageMap[pkg] = minutes
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    activeActivities[pkg]?.remove(activity)
+
+                    if (activeActivities[pkg]
+                            ?.isEmpty() == true
+                    ) {
+                        activeActivities.remove(pkg)
                     }
-                    totalForegroundMillis += time
+                }
+
+                UsageEvents.Event.SCREEN_INTERACTIVE -> {
+                    screenInteractive = true
+                }
+
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
+                    screenInteractive = false
+                }
+
+                UsageEvents.Event.KEYGUARD_SHOWN -> {
+                    deviceLocked = true
+                }
+
+                UsageEvents.Event.KEYGUARD_HIDDEN -> {
+                    deviceLocked = false
+                }
+
+                UsageEvents.Event.DEVICE_SHUTDOWN,
+                UsageEvents.Event.DEVICE_STARTUP -> {
+                    activeActivities.clear()
+                    screenInteractive = false
                 }
             }
         }
 
-        // Calculate total minutes clamped to maximum possible elapsed today
-        val totalMinutes = (totalForegroundMillis / 60_000L).coerceIn(0L, maxAllowedMinutes)
+        // Include sessions that are still active.
+        accumulate(now)
 
+        val appUsageMinutes = appUsageMillis
+            .mapValues { (_, millis) ->
+                (millis / 60_000L).toInt()
+            }
+            .filterValues { it > 0 }
         return ScreenTimeData(
-            totalMinutes = totalMinutes,
-            appUsageMinutes = appUsageMap
+            totalMinutes = totalMillis / 60_000L,
+            appUsageMinutes = appUsageMinutes
         )
     }
-
     fun getTodayScreenTimeMinutes(context: Context): Long {
         return getTodayScreenTimeData(context).totalMinutes
     }
 }
-
-
-

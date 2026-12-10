@@ -1,52 +1,97 @@
 package com.moneesh.digitalwellbeing.ui.theme
 
-import android.app.Activity
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
-private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+private val LightColorScheme = lightColorScheme(
+
+    primary = FedWellBlue,
+    onPrimary = Color.White,
+
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = FedWellNavy,
+
+    secondary = FedWellNavy,
+    onSecondary = Color.White,
+
+    secondaryContainer = Color(0xFFDBEAFE),
+    onSecondaryContainer = FedWellBlue,
+
+    tertiary = FedWellTeal,
+    onTertiary = FedWellNavy,
+
+    background = FedWellBackground,
+    onBackground = FedWellText,
+
+    surface = FedWellSurface,
+    onSurface = FedWellText,
+
+    surfaceVariant = Color(0xFFE8EEF8),
+    onSurfaceVariant = FedWellSecondaryText,
+
+    outline = Color(0xFFCBD5E1),
+
+    error = Color(0xFFDC2626),
+    onError = Color.White
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
+private val DarkColorScheme = darkColorScheme(
 
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+    primary = FedWellLightBlue,
+    onPrimary = FedWellNavy,
+
+    primaryContainer = Color(0xFF1E3A8A),
+    onPrimaryContainer = Color.White,
+
+    secondary = FedWellLightBlue,
+    onSecondary = FedWellNavy,
+
+    secondaryContainer = Color(0xFF1E3A8A),
+    onSecondaryContainer = Color.White,
+
+    tertiary = FedWellTeal,
+    onTertiary = FedWellNavy,
+
+    background = FedWellDarkBackground,
+    onBackground = Color.White,
+
+    surface = FedWellDarkSurface,
+    onSurface = Color.White,
+
+    surfaceVariant = Color(0xFF24344D),
+    onSurfaceVariant = Color(0xFFCBD5E1)
 )
 
 @Composable
 fun DigitalWellbeingTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
+    darkTheme: Boolean = false,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
+
     val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+
+        dynamicColor &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+
             val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+
+            if (darkTheme) {
+                dynamicDarkColorScheme(context)
+            } else {
+                dynamicLightColorScheme(context)
+            }
         }
 
         darkTheme -> DarkColorScheme
+
         else -> LightColorScheme
     }
 

@@ -1,5 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.DigitalWellbeing" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.DigitalWellbeing"
+        parent="android:Theme.Material.Light.NoActionBar" />
+
+    <!-- FedWell Splash Screen Theme -->
+    <style name="Theme.FedWell.Splash"
+        parent="Theme.SplashScreen">
+
+        <item name="windowSplashScreenBackground">
+            #0D1B2A
+        </item>
+
+        <item name="windowSplashScreenAnimatedIcon">
+            @drawable/fedwell_splash_logo
+        </item>
+
+        <item name="postSplashScreenTheme">
+            @style/Theme.DigitalWellbeing
+        </item>
+
+    </style>
+
 </resources>

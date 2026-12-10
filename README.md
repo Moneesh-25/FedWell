@@ -4,9 +4,9 @@
 
 FedWell is a research-oriented project investigating personalized machine learning for detecting changes in smartphone behavioural patterns, with a focus on data quality, prediction uncertainty, and digital wellbeing.
 
-The project builds on **DigitalWellbeing**, an Android application that provides the foundation for collecting daily questionnaire responses and exploring smartphone usage patterns.
+The project builds on the **FedWell** Android application (package `com.moneesh.digitalwellbeing`), which provides the foundation for collecting daily questionnaire responses and exploring smartphone usage patterns.
 
-> **Status:** Early development. Android application foundation implemented; backend integration and research components in progress.
+> **Status:** Active prototype development. Android data collection, behavioural feature extraction, session analytics, and FedWell application branding are implemented; formal validation, extended backend workflows, and research ML components remain in progress.
 
 ---
 
@@ -30,20 +30,21 @@ The current application is built with Kotlin and Jetpack Compose.
 
 ### Implemented foundation
 
-- Digital wellbeing dashboard and navigation.
-- Screen-time retrieval through Android usage statistics.
-- Daily questionnaire with locally stored responses.
-- Basic wellbeing-related interface.
+- FedWell application branding, launcher icon, splash screen, updated colour palette, and Home/Insights navigation.
+- Event-based daily screen-time extraction and application name resolution using Android `UsageStatsManager` (`UsageEvents`), filtering system overlays and duplicate events.
+- Behavioural feature extraction covering phone unlocks, app openings, app switches, and unique applications used.
+- Session analytics covering total usage sessions, average and longest session duration, short session count, average session gap, and night-time usage duration displayed on the Insights screen.
+- Nine-item daily questionnaire (Habitual Checking, Perceived Overuse, and State FoMO) with local storage and Supabase daily record upload support.
 
-Screen-time measurements require further validation before use in research experiments.
+Screen-time, behavioural, and session metrics are implemented for prototype exploration and require formal accuracy validation before use in research experiments.
 
 ## 3. Technology Stack
 
 | Component | Technology | Status |
 |---|---|---|
-| Android application | Kotlin, Jetpack Compose | Implemented foundation |
-| Usage statistics | Android UsageStatsManager | Initial implementation |
-| Backend | Supabase Edge Functions, PostgreSQL | Integration in progress |
+| Android application | Kotlin, Jetpack Compose | Implemented prototype |
+| Behavioural & session analytics | Android UsageStatsManager (`UsageEvents`) | Implemented; validation pending |
+| Backend | Supabase Edge Functions, PostgreSQL | Initial upload integration |
 | Machine learning | Python, scikit-learn | Planned |
 | Federated learning | To be evaluated | Planned |
 | Version control | Git, GitHub | In use |
