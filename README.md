@@ -6,7 +6,7 @@ FedWell is a research-oriented project investigating personalized machine learni
 
 The project builds on the **FedWell** Android application (package `com.moneesh.digitalwellbeing`), which provides the foundation for collecting daily questionnaire responses and exploring smartphone usage patterns.
 
-> **Status:** Active prototype development. Android data collection, behavioural feature extraction, session analytics, and FedWell application branding are implemented; formal validation, extended backend workflows, and research ML components remain in progress.
+> **Status:** Multi-device registration and synchronization prototype verified. Common-APK enrollment, Keystore-backed credential persistence, behavioural feature extraction, session analytics, and per-participant Supabase synchronization are implemented and tested on physical devices; automatic sync, formal metric validation, ethics-approved consent, and research ML/federated learning components remain pending.
 
 ---
 
@@ -31,12 +31,52 @@ The current application is built with Kotlin and Jetpack Compose.
 ### Implemented foundation
 
 - FedWell application branding, launcher icon, splash screen, updated colour palette, and Home/Insights navigation.
+- Multi-participant onboarding (`RegistrationScreen`, `RegistrationManager`) allowing a common APK to enroll independent devices via single-use, expiring 64-character hexadecimal invitation codes.
+- Hardware-backed local credential storage (`SecureCredentialStorage`) using Android Keystore AES-256-GCM encryption with unique randomized IVs, excluded from Android cloud backup and device transfer (`backup_rules.xml`, `data_extraction_rules.xml`).
 - Event-based daily screen-time extraction and application name resolution using Android `UsageStatsManager` (`UsageEvents`), filtering system overlays and duplicate events.
 - Behavioural feature extraction covering phone unlocks, app openings, app switches, and unique applications used.
 - Session analytics covering total usage sessions, average and longest session duration, short session count, average session gap, and night-time usage duration displayed on the Insights screen.
-- Nine-item daily questionnaire (Habitual Checking, Perceived Overuse, and State FoMO) with local storage and Supabase daily record upload support.
+- Nine-item daily questionnaire (Habitual Checking, Perceived Overuse, and State FoMO) with participant-scoped local storage and per-participant Supabase daily record synchronization.
 
 Screen-time, behavioural, and session metrics are implemented for prototype exploration and require formal accuracy validation before use in research experiments.
+
+### Participant Registration and Data Architecture
+
+In the current prototype, data collection follows a centralized client-server architecture:
+
+1. **Common APK Enrollment**: The APK contains no embedded participant device tokens. Unregistered devices launch into `RegistrationScreen`, where the participant reviews provisional study information, acknowledges consent, and submits a 64-character hexadecimal invitation code.
+2. **Registration API (`register-participant`)**: Validates and redeems the single-use invitation code atomically in PostgreSQL (`register_participant`), returning a participant UUID, participant code, and participant-specific device token. JWT verification is disabled on this endpoint because authentication uses single-use invitation codes.
+3. **Secure Credential Storage**: Returned credentials are encrypted with an Android Keystore AES-256-GCM key and stored locally in `fedwell_secure_credentials.xml` (excluded from backups and device transfers). Registered devices bypass onboarding on subsequent launches.
+4. **Upload API (`upload-records`)**: Authenticated via the per-participant `x-device-token` header retrieved from `SecureCredentialStorage`. Uploads daily screen-time, app usage, behavioural/session metrics, and questionnaire scores to `public.daily_records` using `(participant_id, local_date)` upserts.
+
+### Verified Multi-Device Testing Milestone (2026-12-11)
+
+Physical-device verification of multi-participant enrollment and synchronization has been completed:
+
+- Installed the same common debug APK on both a Google Pixel 10a and a Vivo Android device.
+- Enrolled two independent participant identities (`FW-TEST-002` and `FW-TEST-003`) using single-use invitation codes.
+- Confirmed both devices uploaded same-day (`2026-12-11`) records to Supabase without participant record collisions, including all 11 numerical behavioural features and three questionnaire dimension scores.
+- Verified Keystore-backed credential persistence on Pixel 10a across an application force-stop without re-prompting registration.
+
+### Building and Testing
+
+Build the debug APK locally using the Gradle wrapper (low-memory JVM flags shown for resource-constrained Windows environments):
+
+```powershell
+.\gradlew.bat assembleDebug --no-daemon "-Dorg.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=384m -XX:+UseSerialGC -Dfile.encoding=UTF-8"
+```
+
+Run local JVM unit tests:
+
+```powershell
+.\gradlew.bat testDebugUnitTest --no-daemon "-Dorg.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=384m -XX:+UseSerialGC -Dfile.encoding=UTF-8"
+```
+
+Install on a connected Android test device:
+
+```powershell
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
 ## 3. Technology Stack
 
@@ -44,7 +84,7 @@ Screen-time, behavioural, and session metrics are implemented for prototype expl
 |---|---|---|
 | Android application | Kotlin, Jetpack Compose | Implemented prototype |
 | Behavioural & session analytics | Android UsageStatsManager (`UsageEvents`) | Implemented; validation pending |
-| Backend | Supabase Edge Functions, PostgreSQL | Initial upload integration |
+| Backend | Supabase Edge Functions, PostgreSQL | Registration and upload verified |
 | Machine learning | Python, scikit-learn | Planned |
 | Federated learning | To be evaluated | Planned |
 | Version control | Git, GitHub | In use |
@@ -53,10 +93,10 @@ Screen-time, behavioural, and session metrics are implemented for prototype expl
 
 - [x] Establish the Android application foundation.
 - [x] Create the GitHub repository and initial project documentation.
-- [ ] Complete and validate backend uploads.
-- [ ] Implement reliable upload retries and data export.
-- [ ] Establish participant consent, privacy safeguards, and research ethics.
-- [ ] Conduct a pilot study and assess data quality.
+- [x] Implement multi-participant registration and verify multi-device backend uploads.
+- [ ] Implement automatic background synchronization and data export.
+- [ ] Establish formal faculty-approved participant consent, privacy safeguards, and research ethics.
+- [ ] Validate behavioural and session metric accuracy and conduct a pilot study.
 - [ ] Establish baseline machine learning models.
 - [ ] Evaluate personalization and uncertainty estimation.
 - [ ] Investigate federated learning experiments.
@@ -67,9 +107,21 @@ Digital wellbeing data may be sensitive. Any participant study must follow infor
 
 Participant records, device tokens, API secrets, and service-role keys must not be committed to the repository.
 
-## 6. Limitations
+## 6. Limitations and Pending Work
 
 FedWell is a research project, not a clinical diagnostic system. Its outputs must not be interpreted as medical diagnoses. Research claims will depend on empirical evaluation and appropriate validation.
+
+The current prototype uploads usage metrics and questionnaire responses to a centralized Supabase database and does **not** yet implement federated learning, differential privacy, or fully anonymous data collection.
+
+The following components remain pending and are not yet implemented:
+
+- Automatic background synchronization (currently triggered on daily check-in completion and manual retry).
+- Formal faculty- and ethics-approved informed consent text with consent version tracking.
+- Formal behavioural and session metric accuracy validation across devices and larger participant cohorts.
+- API rate limiting and abuse protection on backend endpoints.
+- Administrator-controlled participant credential recovery (for lost devices, app reinstalls, or ambiguous registration failures).
+- Local repository archival of Supabase database migrations and Edge Function sources (currently managed in the Supabase project).
+- Baseline machine learning models, personalized behavioural drift detection, uncertainty estimation, and federated learning experiments.
 
 ## License
 

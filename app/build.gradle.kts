@@ -1,11 +1,3 @@
-import java.util.Properties
-
-val localProperties = Properties().apply {
-    val file = rootProject.file("local.properties")
-    if (file.exists()) {
-        file.inputStream().use { load(it) }
-    }
-}
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -27,12 +19,6 @@ android {
             "String",
             "SUPABASE_UPLOAD_URL",
             "\"https://hcqbyyjyviphxhijhtwd.supabase.co/functions/v1/upload-records\""
-        )
-
-        buildConfigField(
-            "String",
-            "FEDWELL_DEVICE_TOKEN",
-            "\"${localProperties.getProperty("FEDWELL_DEVICE_TOKEN", "")}\""
         )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -140,23 +140,40 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DigitalWellbeingApp() {
     val context = LocalContext.current
-    var page by remember { mutableStateOf("Home") }
+    val initialCredentialState = remember {
+        SecureCredentialStorage.loadCredentials(context)
+    }
+
+    var registeredCredentials by remember {
+        mutableStateOf((initialCredentialState as? CredentialLoadResult.Registered)?.credentials)
+    }
+    var storageError by remember {
+        mutableStateOf((initialCredentialState as? CredentialLoadResult.Corrupted)?.reason)
+    }
+
+    var page by remember {
+        mutableStateOf(if (registeredCredentials != null) "Home" else "Registration")
+    }
     var questionIndex by remember { mutableIntStateOf(0) }
 
-    val savedAnswers = remember {
-        QuestionnaireStorage.loadToday(context)
+    val initialAnswers = remember(registeredCredentials?.participantId) {
+        registeredCredentials?.let { creds ->
+            QuestionnaireStorage.loadToday(context, creds.participantId)
+        }
     }
 
     var answers by remember {
-        mutableStateOf(savedAnswers ?: List(questions.size) { 0 })
+        mutableStateOf(initialAnswers ?: List(questions.size) { 0 })
     }
 
     var submitted by remember {
-        mutableStateOf(savedAnswers != null)
+        mutableStateOf(initialAnswers != null)
     }
 
-    val initialUploadInfo = remember {
-        QuestionnaireStorage.loadUploadStatus(context)
+    val initialUploadInfo = remember(registeredCredentials?.participantId) {
+        registeredCredentials?.let { creds ->
+            QuestionnaireStorage.loadUploadStatus(context, creds.participantId)
+        } ?: Pair("IDLE", "")
     }
     var uploadStatus by remember { mutableStateOf(initialUploadInfo.first) }
     var uploadMessage by remember { mutableStateOf(initialUploadInfo.second) }
@@ -174,7 +191,11 @@ private fun DigitalWellbeingApp() {
         refreshVersion++
     }
 
-    LaunchedEffect(page, refreshVersion) {
+    LaunchedEffect(registeredCredentials, page, refreshVersion) {
+        if (registeredCredentials == null) {
+            metricsLoading = false
+            return@LaunchedEffect
+        }
         metricsLoading = true
         val features = withContext(Dispatchers.IO) {
             BehaviouralFeatureExtractor.extractToday(context)
@@ -206,20 +227,24 @@ private fun DigitalWellbeingApp() {
 
     fun triggerUpload(currentAnswers: List<Int>) {
         if (isUploading) return
-        val currentScreenData = ScreenTimeHelper.getTodayScreenTimeData(context)
-        val deviceToken = BuildConfig.FEDWELL_DEVICE_TOKEN
-
-        if (deviceToken.length < 32) {
+        val activeCredentials = registeredCredentials
+        if (activeCredentials == null) {
             uploadStatus = "FAILED"
-            uploadMessage = "Device token is not configured in local.properties"
-            QuestionnaireStorage.saveUploadStatus(context, uploadStatus, uploadMessage)
+            uploadMessage = "Device is not registered. Complete participant registration before uploading."
             return
         }
+
+        val currentScreenData = ScreenTimeHelper.getTodayScreenTimeData(context)
 
         if (currentScreenData.totalMinutes < 0L) {
             uploadStatus = "FAILED"
             uploadMessage = "Usage access permission required before cloud sync"
-            QuestionnaireStorage.saveUploadStatus(context, uploadStatus, uploadMessage)
+            QuestionnaireStorage.saveUploadStatus(
+                context,
+                activeCredentials.participantId,
+                uploadStatus,
+                uploadMessage
+            )
             return
         }
 
@@ -227,17 +252,26 @@ private fun DigitalWellbeingApp() {
         uploadStatus = "UPLOADING"
         uploadMessage = "Syncing daily record with FedWell cloud..."
 
+        val behaviouralFeatures =
+            BehaviouralFeatureExtractor.extractToday(context)
+
         SupabaseUploader.uploadToday(
             context = context,
-            deviceToken = deviceToken,
             answers = currentAnswers,
             screenMinutes = currentScreenData.totalMinutes,
-            appUsage = currentScreenData.appUsageMinutes
+            appUsage = currentScreenData.appUsageMinutes,
+            features = behaviouralFeatures
         ) { success, msg ->
             isUploading = false
             uploadStatus = if (success) "SYNCED" else "FAILED"
             uploadMessage = msg
-            QuestionnaireStorage.saveUploadStatus(context, uploadStatus, msg)
+
+            QuestionnaireStorage.saveUploadStatus(
+                context,
+                activeCredentials.participantId,
+                uploadStatus,
+                msg
+            )
         }
     }
 
@@ -247,7 +281,7 @@ private fun DigitalWellbeingApp() {
         Scaffold(
             containerColor = Background,
             bottomBar = {
-                if (page == "Home" || page == "Insights") {
+                if (registeredCredentials != null && (page == "Home" || page == "Insights")) {
                     NavigationBar(containerColor = Color.White) {
                         NavigationBarItem(
                             selected = selectedTab == "Home",
@@ -285,6 +319,27 @@ private fun DigitalWellbeingApp() {
                 label = "pageTransition"
             ) { currentPage ->
                 when (currentPage) {
+                    "Registration" -> RegistrationScreen(
+                        storageError = storageError,
+                        onRegistrationSuccess = { creds ->
+                            registeredCredentials = creds
+                            storageError = null
+                            val savedForParticipant = QuestionnaireStorage.loadToday(
+                                context,
+                                creds.participantId
+                            )
+                            answers = savedForParticipant ?: List(questions.size) { 0 }
+                            submitted = savedForParticipant != null
+                            val statusForParticipant = QuestionnaireStorage.loadUploadStatus(
+                                context,
+                                creds.participantId
+                            )
+                            uploadStatus = statusForParticipant.first
+                            uploadMessage = statusForParticipant.second
+                            selectedTab = "Home"
+                            page = "Home"
+                        }
+                    )
                     "Questionnaire" -> QuestionnaireScreen(
                         questionIndex = questionIndex,
                         answers = answers,
@@ -303,9 +358,15 @@ private fun DigitalWellbeingApp() {
                             else submitted = true
                         },
                         onFinish = {
+                            val participantId = registeredCredentials?.participantId
+                            if (participantId == null) {
+                                page = "Registration"
+                                return@QuestionnaireScreen
+                            }
                             // Always preserve the answers locally first.
                             QuestionnaireStorage.save(
                                 context = context,
+                                participantId = participantId,
                                 answers = answers
                             )
                             submitted = true
@@ -315,6 +376,7 @@ private fun DigitalWellbeingApp() {
                         }
                     )
                     "Insights" -> InsightsScreen(
+                        participantCode = registeredCredentials?.participantCode.orEmpty(),
                         answers = answers,
                         submitted = submitted,
                         screenTimeMinutes = screenTimeData.totalMinutes,
@@ -328,6 +390,7 @@ private fun DigitalWellbeingApp() {
                         }
                     )
                     else -> HomeScreen(
+                        participantCode = registeredCredentials?.participantCode.orEmpty(),
                         submitted = submitted,
                         answers = answers,
                         screenTimeMinutes = screenTimeData.totalMinutes,
@@ -357,6 +420,7 @@ private fun DigitalWellbeingApp() {
 
 @Composable
 private fun HomeScreen(
+    participantCode: String,
     submitted: Boolean,
     answers: List<Int>,
     screenTimeMinutes: Long,
@@ -394,7 +458,7 @@ private fun HomeScreen(
 
                     Spacer(Modifier.width(14.dp))
 
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(
                             text = "FedWell",
                             color = Color.White,
@@ -408,6 +472,21 @@ private fun HomeScreen(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
+                    }
+
+                    if (participantCode.isNotBlank()) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = participantCode,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
                 Text(
@@ -792,6 +871,7 @@ private fun ScoreTile(title: String, value: String) {
 
 @Composable
 private fun InsightsScreen(
+    participantCode: String,
     answers: List<Int>,
     submitted: Boolean,
     screenTimeMinutes: Long,
@@ -806,7 +886,27 @@ private fun InsightsScreen(
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("Your insights", color = Navy, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Your insights", color = Navy, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            if (participantCode.isNotBlank()) {
+                Surface(
+                    color = Color(0xFFE0E7FF),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = participantCode,
+                        color = Blue,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
         Text("A clear view of your digital wellbeing data.", color = Muted)
         Card(
             colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -915,11 +1015,13 @@ private object QuestionnaireStorage {
     private const val PREFS = "digital_wellbeing_prefs"
     private const val KEY_ANSWERS = "daily_answers"
     private const val KEY_DATE = "submission_date"
+    private const val KEY_PARTICIPANT_ID = "submission_participant_id"
     private const val KEY_UPLOAD_STATUS = "daily_upload_status"
     private const val KEY_UPLOAD_MESSAGE = "daily_upload_message"
     private const val KEY_UPLOAD_DATE = "daily_upload_date"
+    private const val KEY_UPLOAD_PARTICIPANT_ID = "daily_upload_participant_id"
 
-    fun save(context: Context, answers: List<Int>) {
+    fun save(context: Context, participantId: String, answers: List<Int>) {
         val today = java.text.SimpleDateFormat(
             "yyyy-MM-dd",
             java.util.Locale.US
@@ -932,10 +1034,11 @@ private object QuestionnaireStorage {
             .edit()
             .putString(KEY_ANSWERS, json.toString())
             .putString(KEY_DATE, today)
+            .putString(KEY_PARTICIPANT_ID, participantId)
             .apply()
     }
 
-    fun loadToday(context: Context): List<Int>? {
+    fun loadToday(context: Context, participantId: String): List<Int>? {
         val prefs = context.getSharedPreferences(
             PREFS,
             Context.MODE_PRIVATE
@@ -946,6 +1049,7 @@ private object QuestionnaireStorage {
             java.util.Locale.US
         ).format(java.util.Date())
 
+        if (prefs.getString(KEY_PARTICIPANT_ID, null) != participantId) return null
         if (prefs.getString(KEY_DATE, null) != today) return null
 
         val raw = prefs.getString(KEY_ANSWERS, null) ?: return null
@@ -961,7 +1065,12 @@ private object QuestionnaireStorage {
         }
     }
 
-    fun saveUploadStatus(context: Context, status: String, message: String) {
+    fun saveUploadStatus(
+        context: Context,
+        participantId: String,
+        status: String,
+        message: String
+    ) {
         val today = java.text.SimpleDateFormat(
             "yyyy-MM-dd",
             java.util.Locale.US
@@ -972,17 +1081,20 @@ private object QuestionnaireStorage {
             .putString(KEY_UPLOAD_STATUS, status)
             .putString(KEY_UPLOAD_MESSAGE, message)
             .putString(KEY_UPLOAD_DATE, today)
+            .putString(KEY_UPLOAD_PARTICIPANT_ID, participantId)
             .apply()
     }
 
-    fun loadUploadStatus(context: Context): Pair<String, String> {
+    fun loadUploadStatus(context: Context, participantId: String): Pair<String, String> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val today = java.text.SimpleDateFormat(
             "yyyy-MM-dd",
             java.util.Locale.US
         ).format(java.util.Date())
 
-        if (prefs.getString(KEY_UPLOAD_DATE, null) != today) {
+        if (prefs.getString(KEY_UPLOAD_PARTICIPANT_ID, null) != participantId ||
+            prefs.getString(KEY_UPLOAD_DATE, null) != today
+        ) {
             return Pair("IDLE", "")
         }
 
