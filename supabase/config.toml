@@ -1,0 +1,11 @@
+# FedWell Supabase Edge Function Configuration
+# Production verify_jwt settings were visually verified in the Supabase dashboard
+# on 2026-12-14. No project credentials or remote project links are stored here.
+
+# Custom authentication: single-use 64-character lowercase hex invitation code
+[functions.register-participant]
+verify_jwt = false
+
+# Custom authentication: per-participant x-device-token header (SHA-256 verified)
+[functions.upload-records]
+verify_jwt = false

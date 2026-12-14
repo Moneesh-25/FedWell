@@ -78,7 +78,16 @@ Install on a connected Android test device:
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## 3. Technology Stack
+## 3. Supabase Backend Directory Overview
+
+The `supabase/` directory stores a schema-only baseline and Edge Function backup for reproducibility (see [supabase/README.md](supabase/README.md) for full details):
+
+- `supabase/config.toml`: Edge Function gateway settings (`verify_jwt = false` for custom invitation and device-token authentication).
+- `supabase/functions/register-participant/index.ts`: Single-use invitation redemption and device-token issuance Edge Function.
+- `supabase/functions/upload-records/`: Authenticated daily record ingestion Edge Function (`index.ts`, `deno.json`).
+- `supabase/migrations/20261214000000_fedwell_baseline.sql`: Manually reconstructed schema-only application baseline (`participants`, `participant_invites`, `daily_records`, `register_participant` RPC, RLS, and role grants) based on production metadata retrieved on 14 December 2026.
+
+## 4. Technology Stack
 
 | Component | Technology | Status |
 |---|---|---|
@@ -89,7 +98,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | Federated learning | To be evaluated | Planned |
 | Version control | Git, GitHub | In use |
 
-## 4. Development Roadmap
+## 5. Development Roadmap
 
 - [x] Establish the Android application foundation.
 - [x] Create the GitHub repository and initial project documentation.
@@ -101,13 +110,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - [ ] Evaluate personalization and uncertainty estimation.
 - [ ] Investigate federated learning experiments.
 
-## 5. Privacy and Ethics
+## 6. Privacy and Ethics
 
 Digital wellbeing data may be sensitive. Any participant study must follow informed consent, data minimization, secure storage, and applicable institutional ethics requirements.
 
 Participant records, device tokens, API secrets, and service-role keys must not be committed to the repository.
 
-## 6. Limitations and Pending Work
+## 7. Limitations and Pending Work
 
 FedWell is a research project, not a clinical diagnostic system. Its outputs must not be interpreted as medical diagnoses. Research claims will depend on empirical evaluation and appropriate validation.
 
@@ -120,7 +129,7 @@ The following components remain pending and are not yet implemented:
 - Formal behavioural and session metric accuracy validation across devices and larger participant cohorts.
 - API rate limiting and abuse protection on backend endpoints.
 - Administrator-controlled participant credential recovery (for lost devices, app reinstalls, or ambiguous registration failures).
-- Local repository archival of Supabase database migrations and Edge Function sources (currently managed in the Supabase project).
+- Isolated database restoration testing of the reconstructed baseline schema migration.
 - Baseline machine learning models, personalized behavioural drift detection, uncertainty estimation, and federated learning experiments.
 
 ## License
