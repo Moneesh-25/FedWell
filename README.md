@@ -80,12 +80,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 3. Supabase Backend Directory Overview
 
-The `supabase/` directory stores a schema-only baseline and Edge Function backup for reproducibility (see [supabase/README.md](supabase/README.md) for full details):
+The `supabase/` directory stores a reference schema snapshot and Edge Function backup for reproducibility (see [supabase/README.md](supabase/README.md) for full details):
 
 - `supabase/config.toml`: Edge Function gateway settings (`verify_jwt = false` for custom invitation and device-token authentication).
 - `supabase/functions/register-participant/index.ts`: Single-use invitation redemption and device-token issuance Edge Function.
 - `supabase/functions/upload-records/`: Authenticated daily record ingestion Edge Function (`index.ts`, `deno.json`).
-- `supabase/migrations/20261214000000_fedwell_baseline.sql`: Manually reconstructed schema-only application baseline (`participants`, `participant_invites`, `daily_records`, `register_participant` RPC, RLS, and role grants) based on production metadata retrieved on 14 December 2026.
+- `supabase/schema/20261214000000_fedwell_baseline.sql`: Manually reconstructed reference schema snapshot (`participants`, `participant_invites`, `daily_records`, `register_participant` RPC, RLS, and role grants) based on production metadata retrieved on 14 December 2026. Kept under `supabase/schema/` (not `supabase/migrations/`) so it is not treated as an executable production migration. Automatic production deployment is currently disabled in Supabase, future incremental migrations must be reviewed and reconciled with the existing database before deployment, and isolated restoration testing into a clean environment remains pending.
 
 ## 4. Technology Stack
 
@@ -129,7 +129,7 @@ The following components remain pending and are not yet implemented:
 - Formal behavioural and session metric accuracy validation across devices and larger participant cohorts.
 - API rate limiting and abuse protection on backend endpoints.
 - Administrator-controlled participant credential recovery (for lost devices, app reinstalls, or ambiguous registration failures).
-- Isolated database restoration testing of the reconstructed baseline schema migration.
+- Isolated database restoration testing of the reconstructed reference schema snapshot (`supabase/schema/20261214000000_fedwell_baseline.sql`) in a clean environment.
 - Baseline machine learning models, personalized behavioural drift detection, uncertainty estimation, and federated learning experiments.
 
 ## License

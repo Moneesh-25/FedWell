@@ -2,9 +2,9 @@
 
 This directory contains the reproducible backend backup for the **FedWell (Federated Wellbeing)** Android research prototype.
 
-> **Baseline Notice:** [20261214000000_fedwell_baseline.sql](migrations/20261214000000_fedwell_baseline.sql) is a manually reconstructed, schema-only application snapshot derived from verified production metadata retrieved on **14 December 2026**. It is **not** a complete PostgreSQL database dump (`pg_dump`), contains no participant records or credentials, and is **not** a historical sequence of incremental migrations.
+> **Baseline Notice:** [20261214000000_fedwell_baseline.sql](schema/20261214000000_fedwell_baseline.sql) is a manually reconstructed, schema-only **reference schema snapshot** derived from verified production metadata retrieved on **14 December 2026**. It is **not** a complete PostgreSQL database dump (`pg_dump`), contains no participant records or credentials, is **not** a historical sequence of incremental migrations, and is **not** an executable production migration (stored under `supabase/schema/` rather than `supabase/migrations/`).
 
-> **Production Warning:** **Do NOT apply** `20261214000000_fedwell_baseline.sql` to the existing production Supabase database. Running `CREATE TABLE` or privilege resets against an active production instance will fail or disrupt live state.
+> **Deployment & Production Warning:** **Do NOT apply** `20261214000000_fedwell_baseline.sql` to the existing production Supabase database. Automatic production deployment is currently disabled in the Supabase dashboard. Future incremental migrations placed under `supabase/migrations/` must be reviewed and reconciled with the existing database before deployment, and this baseline must only be restored into an appropriate isolated, clean environment.
 
 ---
 
@@ -30,7 +30,8 @@ supabase/
 │   └── upload-records/
 │       ├── deno.json
 │       └── index.ts
-└── migrations/
+├── migrations/          (empty; reserved for future reconciled incremental migrations)
+└── schema/
     └── 20261214000000_fedwell_baseline.sql
 ```
 
@@ -199,7 +200,7 @@ The baseline migration includes `CREATE SCHEMA IF NOT EXISTS extensions;` and `C
 
 ## 9. Safe Restoration Instructions (Isolated Environment Only)
 
-> **Warning:** Never run these steps against the live production database. Isolated restoration has **not** yet been executed or tested locally.
+> **Warning:** Never run these steps against the live production database. This baseline must only be restored into an appropriate isolated, clean environment, and isolated restoration testing remains **pending** (not yet executed locally). Automatic production deployment is currently disabled, and any future incremental migrations must be reviewed and reconciled with the existing production database before deployment.
 
 ### Prerequisites
 
@@ -208,7 +209,7 @@ The baseline migration includes `CREATE SCHEMA IF NOT EXISTS extensions;` and `C
 
 ### Steps for an Isolated Environment
 
-1. Apply [20261214000000_fedwell_baseline.sql](migrations/20261214000000_fedwell_baseline.sql) to the clean isolated database (for example via `psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214000000_fedwell_baseline.sql` or an isolated Supabase CLI instance).
+1. Apply [20261214000000_fedwell_baseline.sql](schema/20261214000000_fedwell_baseline.sql) to the clean isolated database (for example via `psql -v ON_ERROR_STOP=1 -f supabase/schema/20261214000000_fedwell_baseline.sql`).
 2. Deploy `register-participant` and `upload-records` to the isolated project with `verify_jwt = false` per [config.toml](config.toml).
 3. Verify table counts, constraints, RLS state, and RPC execution using synthetic test invitations before any participant enrollment.
 
@@ -239,7 +240,7 @@ The following known limitations are documented for Phase 4 tracking and have **n
 9. **Missing stale-snapshot protection**: Same-day upserts unconditionally overwrite earlier values without checking monotonic timestamps or record freshness.
 10. **Credential recovery and withdrawal workflow pending**: No administrator-controlled credential re-issuance, device replacement, or participant withdrawal/deletion workflow is implemented.
 11. **Daylight saving time boundary handling**: A 25-hour DST fall-back day could cause `total_screen_minutes` (`> 1440`) or `night_usage_minutes` (`> 420`) to exceed backend check bounds.
-12. **Database restoration testing pending**: Isolated restoration from `20261214000000_fedwell_baseline.sql` has not yet been executed against a live PostgreSQL instance.
+12. **Database restoration testing pending**: Isolated restoration from `supabase/schema/20261214000000_fedwell_baseline.sql` into a clean environment remains pending and has not yet been executed against a live PostgreSQL instance.
 13. **Full production dump outside scope**: Complete production `pg_dump` backups and participant data exports are outside this schema-only repository baseline.
 
 Federated learning, differential privacy, personalized ML models, and behavioural drift detection remain planned future research stages and are not implemented.
