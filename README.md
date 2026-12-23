@@ -6,7 +6,7 @@ FedWell is a research-oriented project investigating personalized machine learni
 
 The project builds on the **FedWell** Android application (package `com.moneesh.digitalwellbeing`), which provides the foundation for collecting daily questionnaire responses and exploring smartphone usage patterns.
 
-> **Status:** Multi-device registration and synchronization prototype verified. Common-APK enrollment, Keystore-backed credential persistence, behavioural feature extraction, session analytics, and per-participant Supabase synchronization are implemented and tested on physical devices; automatic sync, formal metric validation, ethics-approved consent, and research ML/federated learning components remain pending.
+> **Status:** Multi-device data collection and centralized ML baseline pipeline verified functionally. Common-APK enrollment, Keystore-backed credential persistence, behavioural feature extraction, session analytics, per-participant Supabase synchronization, dataset validation, EDA, and a centralized `LeaveOneGroupOut` ML baseline pipeline are implemented and functionally verified on 4 test records from 3 participants. Formal metric validation, ethics-approved consent, pilot cohort data collection, personalized learning, uncertainty estimation, behavioural drift detection, and federated learning remain pending.
 
 ---
 
@@ -54,7 +54,7 @@ In the current prototype, data collection follows a centralized client-server ar
 Physical-device verification of multi-participant enrollment and synchronization has been completed:
 
 - Installed the same common debug APK on both a Google Pixel 10a and a Vivo Android device.
-- Enrolled two independent participant identities (`FW-TEST-002` and `FW-TEST-003`) using single-use invitation codes.
+- Enrolled two independent participant identities (one per physical device) using single-use invitation codes.
 - Confirmed both devices uploaded same-day (`2026-12-11`) records to Supabase without participant record collisions, including all 11 numerical behavioural features and three questionnaire dimension scores.
 - Verified Keystore-backed credential persistence on Pixel 10a across an application force-stop without re-prompting registration.
 
@@ -87,40 +87,51 @@ The `supabase/` directory stores a reference schema snapshot and Edge Function b
 - `supabase/functions/upload-records/`: Authenticated daily record ingestion Edge Function (`index.ts`, `deno.json`).
 - `supabase/schema/20261214000000_fedwell_baseline.sql`: Manually reconstructed reference schema snapshot (`participants`, `participant_invites`, `daily_records`, `register_participant` RPC, RLS, and role grants) based on production metadata retrieved on 14 December 2026. Kept under `supabase/schema/` (not `supabase/migrations/`) so it is not treated as an executable production migration. Automatic production deployment is currently disabled in Supabase, future incremental migrations must be reviewed and reconciled with the existing database before deployment, and isolated restoration testing into a clean environment remains pending.
 
-## 4. Technology Stack
+## 4. Machine Learning Research Workspace Overview
+
+The `ml/` directory contains the centralized ML validation, EDA, and baseline pipeline prototype (see [ml/README.md](ml/README.md) for environment setup and execution instructions):
+
+- `ml/src/validate_dataset.py` & `ml/tests/test_validate_dataset.py`: Schema, duplicate, range, date, and session-consistency validation for exported `public.ml_dataset` datasets (`pytest`: 9 tests).
+- `ml/notebooks/01_exploratory_data_analysis.ipynb`: Exploratory inspection, pseudonymized participant summaries, 7 engineered behavioural features (18 total candidate features), and preprocessing pipeline demonstration.
+- `ml/notebooks/02_baseline_models.ipynb`: Dataset validation reuse, participant-aware `LeaveOneGroupOut` evaluation of `DummyRegressor`, `Ridge`, and `RandomForestRegressor` predicting `habitual_checking_score`, `perceived_overuse_score`, and `state_fomo_score` using MAE and RMSE, with `joblib` serialization verification and local result exports (`ml/results/`).
+
+> **Preliminary Verification Scope:** Functional pipeline execution was verified in Ubuntu WSL 2 (`Python 3.14.4`, `scikit-learn 1.10.0`) on 4 test records from 3 participants (`DummyRegressor` mean MAE `0.7222` / RMSE `0.8901`, `RandomForestRegressor` mean MAE `0.7733` / RMSE `0.8859`, `Ridge` mean MAE `1.1975` / RMSE `1.6562`). This 4-record dataset is suitable **only for functional testing**, not scientific performance conclusions.
+
+## 5. Technology Stack
 
 | Component | Technology | Status |
 |---|---|---|
 | Android application | Kotlin, Jetpack Compose | Implemented prototype |
 | Behavioural & session analytics | Android UsageStatsManager (`UsageEvents`) | Implemented; validation pending |
 | Backend | Supabase Edge Functions, PostgreSQL | Registration and upload verified |
-| Machine learning | Python, scikit-learn | Planned |
-| Federated learning | To be evaluated | Planned |
+| Machine learning | Python, scikit-learn (Ubuntu WSL 2 / Windows) | Centralized baseline pipeline verified (4 test records); scientific evaluation pending |
+| Federated learning | To be evaluated | Planned (not implemented) |
 | Version control | Git, GitHub | In use |
 
-## 5. Development Roadmap
+## 6. Development Roadmap
 
 - [x] Establish the Android application foundation.
 - [x] Create the GitHub repository and initial project documentation.
 - [x] Implement multi-participant registration and verify multi-device backend uploads.
+- [x] Implement dataset validation, EDA, and centralized baseline ML pipeline (functional verification on 4 test records).
 - [ ] Implement automatic background synchronization and data export.
 - [ ] Establish formal faculty-approved participant consent, privacy safeguards, and research ethics.
 - [ ] Validate behavioural and session metric accuracy and conduct a pilot study.
-- [ ] Establish baseline machine learning models.
-- [ ] Evaluate personalization and uncertainty estimation.
+- [ ] Evaluate baseline ML models on sufficient pilot cohort data.
+- [ ] Evaluate personalization, behavioural drift detection, and uncertainty estimation.
 - [ ] Investigate federated learning experiments.
 
-## 6. Privacy and Ethics
+## 7. Privacy and Ethics
 
 Digital wellbeing data may be sensitive. Any participant study must follow informed consent, data minimization, secure storage, and applicable institutional ethics requirements.
 
 Participant records, device tokens, API secrets, and service-role keys must not be committed to the repository.
 
-## 7. Limitations and Pending Work
+## 8. Limitations and Pending Work
 
 FedWell is a research project, not a clinical diagnostic system. Its outputs must not be interpreted as medical diagnoses. Research claims will depend on empirical evaluation and appropriate validation.
 
-The current prototype uploads usage metrics and questionnaire responses to a centralized Supabase database and does **not** yet implement federated learning, differential privacy, or fully anonymous data collection.
+The current prototype uploads usage metrics and questionnaire responses to a centralized Supabase database and evaluates centralized ML baselines on 4 test records for pipeline verification only. Personalized learning, uncertainty estimation, behavioural drift detection, differential privacy, federated learning, and fully anonymous data collection are **not** implemented yet.
 
 The following components remain pending and are not yet implemented:
 
@@ -130,7 +141,7 @@ The following components remain pending and are not yet implemented:
 - API rate limiting and abuse protection on backend endpoints.
 - Administrator-controlled participant credential recovery (for lost devices, app reinstalls, or ambiguous registration failures).
 - Isolated database restoration testing of the reconstructed reference schema snapshot (`supabase/schema/20261214000000_fedwell_baseline.sql`) in a clean environment.
-- Baseline machine learning models, personalized behavioural drift detection, uncertainty estimation, and federated learning experiments.
+- Scientific evaluation of baseline ML models on a sufficiently large pilot dataset, followed by personalized learning, behavioural drift detection, uncertainty estimation, and federated learning experiments.
 
 ## License
 

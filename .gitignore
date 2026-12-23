@@ -43,3 +43,40 @@ supabase/.branches/
 *.db
 backups/
 *credentials*.xml
+
+# Python environments and caches
+.venv/
+venv/
+ml/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Jupyter Notebook checkpoints and accidental scratch notebooks
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/
+Untitled*.ipynb
+
+# ML participant datasets, predictions, and trained model artifacts
+ml/data/raw/*
+!ml/data/raw/.gitkeep
+ml/data/processed/*
+!ml/data/processed/.gitkeep
+ml/models/*
+!ml/models/.gitkeep
+ml/results/*
+!ml/results/.gitkeep
+*predictions*.csv
+*predictions*.json
+*predictions*.parquet
+*.pkl
+*.joblib
+*.onnx
+*.h5
+*.pt
+*.pth
+*.parquet
+*.feather
+*.secret
+secrets.*
