@@ -89,13 +89,21 @@ The `supabase/` directory stores a reference schema snapshot and Edge Function b
 
 ## 4. Machine Learning Research Workspace Overview
 
-The `ml/` directory contains the centralized ML validation, EDA, and baseline pipeline prototype (see [ml/README.md](ml/README.md) for environment setup and execution instructions):
+The `ml/` directory contains a modular, reproducible Python ML workspace for dataset validation, EDA, centralized baseline training/evaluation, and local experimental inference (see [ml/README.md](ml/README.md) for full architecture, CLI reference, and environment instructions):
 
-- `ml/src/validate_dataset.py` & `ml/tests/test_validate_dataset.py`: Schema, duplicate, range, date, and session-consistency validation for exported `public.ml_dataset` datasets (`pytest`: 9 tests).
-- `ml/notebooks/01_exploratory_data_analysis.ipynb`: Exploratory inspection, pseudonymized participant summaries, 7 engineered behavioural features (18 total candidate features), and preprocessing pipeline demonstration.
-- `ml/notebooks/02_baseline_models.ipynb`: Dataset validation reuse, participant-aware `LeaveOneGroupOut` evaluation of `DummyRegressor`, `Ridge`, and `RandomForestRegressor` predicting `habitual_checking_score`, `perceived_overuse_score`, and `state_fomo_score` using MAE and RMSE, with `joblib` serialization verification and local result exports (`ml/results/`).
+- **Core modules (`ml/src/`):**
+  - `config.py`: Centralized 11 original features, 7 engineered features, 18 canonical ML inputs, 3 targets, schema bounds, artifact/feature versioning (`1.0.0`), `RANDOM_SEED = 42`, and baseline hyperparameters.
+  - `validate_dataset.py`: Schema, duplicate, bound, date, and session-consistency validator for `public.ml_dataset` exports.
+  - `feature_engineering.py`: Row-local calculation of the 7 engineered features without cross-row or target/identifier leakage.
+  - `preprocessing.py`: Unfitted scikit-learn `CanonicalFeatureValidator`, median `SimpleImputer`, and optional `StandardScaler` factories fitted strictly inside training folds.
+  - `model_factory.py`: Fresh `DummyRegressor`, scaling `Ridge`, and non-scaling `RandomForestRegressor` baseline factories.
+  - `evaluate.py`: Participant-grouped `LeaveOneGroupOut` cross-validation with per-fold cloning, overlap assertions, and aligned MAE/RMSE evaluation.
+  - `train.py`: End-to-end training CLI producing aggregate metrics and sanitized `.joblib` artifacts (`--input`, `--output-dir`, `--models`, `--overwrite`).
+  - `predict.py`: Local experimental non-clinical inference CLI (`--model`, `--input`, `--output`) validating artifact schema/versions, preserving raw unclipped scores, and flagging values outside `[1, 5]`.
+- **Automated tests (`ml/tests/`):** 48 `pytest` tests across 7 test files (45 synthetic/portable unit tests runnable without private datasets, plus 3 optional local-dataset equivalence checks that skip gracefully when no export is present).
+- **Integrated notebooks (`ml/notebooks/`):** `01_exploratory_data_analysis.ipynb` and `02_baseline_models.ipynb` import directly from `ml/src/` to avoid duplicated logic, preserve research visualizations and pseudonymized participant summaries, and default to isolated temporary artifact execution so existing saved models and results are not overwritten.
 
-> **Preliminary Verification Scope:** Functional pipeline execution was verified in Ubuntu WSL 2 (`Python 3.14.4`, `scikit-learn 1.10.0`) on 4 test records from 3 participants (`DummyRegressor` mean MAE `0.7222` / RMSE `0.8901`, `RandomForestRegressor` mean MAE `0.7733` / RMSE `0.8859`, `Ridge` mean MAE `1.1975` / RMSE `1.6562`). This 4-record dataset is suitable **only for functional testing**, not scientific performance conclusions.
+> **Preliminary Verification Scope:** Functional pipeline execution was verified in Ubuntu WSL 2 (`Python 3.14.4`, `scikit-learn 1.10.0`) on 4 test records from 3 participants (`DummyRegressor` mean MAE `0.7222` / RMSE `0.8901`, `RandomForestRegressor` mean MAE `0.7733` / RMSE `0.8859`, `Ridge` mean MAE `1.1975` / RMSE `1.6562`). This 4-record dataset is suitable **only for functional testing**, not scientific performance conclusions or clinical use.
 
 ## 5. Technology Stack
 

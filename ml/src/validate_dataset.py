@@ -11,44 +11,34 @@ from typing import Iterable
 
 import pandas as pd
 
-REQUIRED_COLUMNS: tuple[str, ...] = (
-    "participant_code",
-    "local_date",
-    "total_screen_minutes",
-    "habitual_checking_score",
-    "perceived_overuse_score",
-    "state_fomo_score",
-    "unlock_count",
-    "app_open_count",
-    "app_switch_count",
-    "unique_apps_used",
-    "session_count",
-    "average_session_seconds",
-    "longest_session_seconds",
-    "short_session_count",
-    "average_session_gap_seconds",
-    "night_usage_minutes",
-)
+if __package__:
+    from .config import (
+        DATE_COLUMN,
+        MAX_DAILY_SCREEN_MINUTES,
+        MAX_NIGHT_USAGE_MINUTES,
+        MAX_QUESTIONNAIRE_SCORE,
+        MIN_QUESTIONNAIRE_SCORE,
+        ORIGINAL_BEHAVIOURAL_FEATURES,
+        PARTICIPANT_GROUP_COLUMN,
+        REQUIRED_DATASET_COLUMNS,
+        TARGET_COLUMNS,
+    )
+else:
+    from config import (  # type: ignore[no-redef]
+        DATE_COLUMN,
+        MAX_DAILY_SCREEN_MINUTES,
+        MAX_NIGHT_USAGE_MINUTES,
+        MAX_QUESTIONNAIRE_SCORE,
+        MIN_QUESTIONNAIRE_SCORE,
+        ORIGINAL_BEHAVIOURAL_FEATURES,
+        PARTICIPANT_GROUP_COLUMN,
+        REQUIRED_DATASET_COLUMNS,
+        TARGET_COLUMNS,
+    )
 
-NONNEGATIVE_BEHAVIOURAL_COLUMNS: tuple[str, ...] = (
-    "total_screen_minutes",
-    "unlock_count",
-    "app_open_count",
-    "app_switch_count",
-    "unique_apps_used",
-    "session_count",
-    "average_session_seconds",
-    "longest_session_seconds",
-    "short_session_count",
-    "average_session_gap_seconds",
-    "night_usage_minutes",
-)
-
-QUESTIONNAIRE_COLUMNS: tuple[str, ...] = (
-    "habitual_checking_score",
-    "perceived_overuse_score",
-    "state_fomo_score",
-)
+REQUIRED_COLUMNS: tuple[str, ...] = REQUIRED_DATASET_COLUMNS
+NONNEGATIVE_BEHAVIOURAL_COLUMNS: tuple[str, ...] = ORIGINAL_BEHAVIOURAL_FEATURES
+QUESTIONNAIRE_COLUMNS: tuple[str, ...] = TARGET_COLUMNS
 
 
 @dataclass
@@ -141,34 +131,36 @@ def validate_dataframe(
 
     # 2. Valid dates check
     parsed_dates: pd.Series | None = None
-    if "local_date" in df.columns:
-        raw_dates = df["local_date"]
+    if DATE_COLUMN in df.columns:
+        raw_dates = df[DATE_COLUMN]
         non_missing_dates = raw_dates.notna() & (raw_dates.astype(str).str.strip() != "")
         parsed_dates = pd.to_datetime(raw_dates, format="%Y-%m-%d", errors="coerce")
         invalid_date_count = int((non_missing_dates & parsed_dates.isna()).sum())
         if invalid_date_count > 0:
             report.errors.append(
-                f"Column 'local_date' has {invalid_date_count} invalid date(s); expected YYYY-MM-DD."
+                f"Column '{DATE_COLUMN}' has {invalid_date_count} invalid date(s); expected YYYY-MM-DD."
             )
 
     # 3. Duplicate participant-date records
-    if "participant_code" in df.columns and "local_date" in df.columns:
+    if PARTICIPANT_GROUP_COLUMN in df.columns and DATE_COLUMN in df.columns:
         if parsed_dates is not None:
             valid_key_mask = (
-                df["participant_code"].notna()
-                & (df["participant_code"].astype(str).str.strip() != "")
+                df[PARTICIPANT_GROUP_COLUMN].notna()
+                & (df[PARTICIPANT_GROUP_COLUMN].astype(str).str.strip() != "")
                 & parsed_dates.notna()
             )
             key_frame = pd.DataFrame(
                 {
-                    "participant_code": df.loc[valid_key_mask, "participant_code"].astype(str).str.strip(),
-                    "local_date": parsed_dates.loc[valid_key_mask].dt.strftime("%Y-%m-%d"),
+                    PARTICIPANT_GROUP_COLUMN: df.loc[valid_key_mask, PARTICIPANT_GROUP_COLUMN]
+                    .astype(str)
+                    .str.strip(),
+                    DATE_COLUMN: parsed_dates.loc[valid_key_mask].dt.strftime("%Y-%m-%d"),
                 }
             )
             dup_count = int(key_frame.duplicated(keep="first").sum())
             if dup_count > 0:
                 report.errors.append(
-                    f"Found {dup_count} duplicate (participant_code, local_date) record(s)."
+                    f"Found {dup_count} duplicate ({PARTICIPANT_GROUP_COLUMN}, {DATE_COLUMN}) record(s)."
                 )
 
     # 4. Nonnegative behavioural features and schema bounds
@@ -194,17 +186,17 @@ def validate_dataframe(
             )
 
     if "total_screen_minutes" in numeric_cols:
-        over_day = int((numeric_cols["total_screen_minutes"] > 1440).sum())
+        over_day = int((numeric_cols["total_screen_minutes"] > MAX_DAILY_SCREEN_MINUTES).sum())
         if over_day > 0:
             report.errors.append(
-                f"Column 'total_screen_minutes' has {over_day} value(s) exceeding 1440 minutes."
+                f"Column 'total_screen_minutes' has {over_day} value(s) exceeding {MAX_DAILY_SCREEN_MINUTES} minutes."
             )
 
     if "night_usage_minutes" in numeric_cols:
-        over_night = int((numeric_cols["night_usage_minutes"] > 420).sum())
+        over_night = int((numeric_cols["night_usage_minutes"] > MAX_NIGHT_USAGE_MINUTES).sum())
         if over_night > 0:
             report.errors.append(
-                f"Column 'night_usage_minutes' has {over_night} value(s) exceeding 420 minutes (23:00-06:00 window)."
+                f"Column 'night_usage_minutes' has {over_night} value(s) exceeding {MAX_NIGHT_USAGE_MINUTES} minutes (23:00-06:00 window)."
             )
 
     # 5. Questionnaire scores between 1 and 5
@@ -221,10 +213,12 @@ def validate_dataframe(
                 f"Questionnaire score '{col}' has {non_numeric_count} non-numeric value(s)."
             )
 
-        out_of_range = int(((numeric < 1) | (numeric > 5)).sum())
+        out_of_range = int(
+            ((numeric < MIN_QUESTIONNAIRE_SCORE) | (numeric > MAX_QUESTIONNAIRE_SCORE)).sum()
+        )
         if out_of_range > 0:
             report.errors.append(
-                f"Questionnaire score '{col}' has {out_of_range} value(s) outside [1, 5]."
+                f"Questionnaire score '{col}' has {out_of_range} value(s) outside [{MIN_QUESTIONNAIRE_SCORE}, {MAX_QUESTIONNAIRE_SCORE}]."
             )
 
     # 6. Session duration consistency checks (diagnostic warnings only)
