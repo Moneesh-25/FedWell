@@ -1,9 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!--
+        Exclude encrypted credentials and questionnaire/sync state from both cloud backups and
+        Android 12+ device-to-device transfers. Note: OEM/root/OS backups outside standard Android
+        Auto Backup may still bypass app rules, and local data is not cloud-recovered after uninstall.
+    -->
     <cloud-backup>
         <exclude domain="sharedpref" path="fedwell_secure_credentials.xml" />
+        <exclude domain="sharedpref" path="digital_wellbeing_prefs.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="fedwell_secure_credentials.xml" />
+        <exclude domain="sharedpref" path="digital_wellbeing_prefs.xml" />
     </device-transfer>
 </data-extraction-rules>

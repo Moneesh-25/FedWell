@@ -1,13 +1,13 @@
 package com.moneesh.digitalwellbeing
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import org.json.JSONArray
-import org.json.JSONObject
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -50,7 +50,10 @@ import com.moneesh.digitalwellbeing.ui.theme.DigitalWellbeingTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val Navy = Color(0xFF172554)
@@ -140,8 +143,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DigitalWellbeingApp() {
     val context = LocalContext.current
+    val appContext = context.applicationContext
+    val coroutineScope = rememberCoroutineScope()
+
     val initialCredentialState = remember {
-        SecureCredentialStorage.loadCredentials(context)
+        SecureCredentialStorage.loadCredentials(appContext)
     }
 
     var registeredCredentials by remember {
@@ -154,30 +160,32 @@ private fun DigitalWellbeingApp() {
     var page by remember {
         mutableStateOf(if (registeredCredentials != null) "Home" else "Registration")
     }
+    var selectedTab by remember { mutableStateOf("Home") }
     var questionIndex by remember { mutableIntStateOf(0) }
+    var currentDateKey by remember { mutableStateOf(QuestionnaireStorage.currentLocalDate()) }
 
-    val initialAnswers = remember(registeredCredentials?.participantId) {
-        registeredCredentials?.let { creds ->
-            QuestionnaireStorage.loadToday(context, creds.participantId)
-        }
+    val initialDashboardState = remember(registeredCredentials?.participantId, currentDateKey) {
+        QuestionnaireStorage.restoreDashboardState(
+            store = SharedPreferencesQuestionnaireStore(appContext),
+            participantId = registeredCredentials?.participantId,
+            today = currentDateKey
+        )
     }
 
     var answers by remember {
-        mutableStateOf(initialAnswers ?: List(questions.size) { 0 })
+        mutableStateOf(initialDashboardState.answers)
     }
-
     var submitted by remember {
-        mutableStateOf(initialAnswers != null)
+        mutableStateOf(initialDashboardState.submitted)
     }
-
-    val initialUploadInfo = remember(registeredCredentials?.participantId) {
-        registeredCredentials?.let { creds ->
-            QuestionnaireStorage.loadUploadStatus(context, creds.participantId)
-        } ?: Pair("IDLE", "")
-    }
-    var uploadStatus by remember { mutableStateOf(initialUploadInfo.first) }
-    var uploadMessage by remember { mutableStateOf(initialUploadInfo.second) }
+    var uploadStatus by remember { mutableStateOf(initialDashboardState.uploadStatus) }
+    var uploadMessage by remember { mutableStateOf(initialDashboardState.uploadMessage) }
     var isUploading by remember { mutableStateOf(false) }
+    var isSubmittingCheckIn by remember { mutableStateOf(false) }
+    var submissionError by remember { mutableStateOf<String?>(null) }
+
+    val uploadInFlightGuard = remember { AtomicBoolean(false) }
+    val submitInFlightGuard = remember { AtomicBoolean(false) }
 
     var screenTimeData by remember {
         mutableStateOf(ScreenTimeData(-1L, emptyMap()))
@@ -198,24 +206,212 @@ private fun DigitalWellbeingApp() {
         }
         metricsLoading = true
         val features = withContext(Dispatchers.IO) {
-            BehaviouralFeatureExtractor.extractToday(context)
+            BehaviouralFeatureExtractor.extractToday(appContext)
         }
         behaviouralFeatures = features
         screenTimeData = if (features != null) {
             ScreenTimeData(features.totalScreenMinutes, features.appUsageMinutes)
         } else {
             withContext(Dispatchers.IO) {
-                ScreenTimeHelper.getTodayScreenTimeData(context)
+                ScreenTimeHelper.getTodayScreenTimeData(appContext)
             }
         }
         metricsLoading = false
     }
 
-    // Automatically refresh screen-time when returning from Settings to app
+    fun persistUploadStatusAsync(participantId: String, status: String, message: String) {
+        coroutineScope.launch(Dispatchers.IO) {
+            QuestionnaireStorage.saveUploadStatus(
+                context = appContext,
+                participantId = participantId,
+                status = status,
+                message = message
+            )
+        }
+    }
+
+    fun triggerUpload(currentAnswers: List<Int>) {
+        if (!uploadInFlightGuard.compareAndSet(false, true)) return
+        val activeCredentials = registeredCredentials
+        if (activeCredentials == null) {
+            uploadInFlightGuard.set(false)
+            uploadStatus = "FAILED"
+            uploadMessage = "Device is not registered. Complete participant registration before uploading."
+            return
+        }
+
+        if (!QuestionnaireStorage.isValidAnswers(currentAnswers)) {
+            uploadInFlightGuard.set(false)
+            uploadStatus = "FAILED"
+            uploadMessage = "Please complete all nine questions before syncing."
+            return
+        }
+
+        isUploading = true
+        uploadStatus = "UPLOADING"
+        uploadMessage = "Preparing usage metrics and syncing with FedWell cloud..."
+
+        coroutineScope.launch {
+            var handedOffToUploader = false
+            try {
+                val (extractedFeatures, currentScreenData) = withContext(Dispatchers.IO) {
+                    val features = BehaviouralFeatureExtractor.extractToday(appContext)
+                    val screenData = if (features != null) {
+                        ScreenTimeData(features.totalScreenMinutes, features.appUsageMinutes)
+                    } else {
+                        ScreenTimeHelper.getTodayScreenTimeData(appContext)
+                    }
+                    Pair(features, screenData)
+                }
+
+                behaviouralFeatures = extractedFeatures
+                screenTimeData = currentScreenData
+
+                if (currentScreenData.totalMinutes < 0L) {
+                    uploadInFlightGuard.set(false)
+                    isUploading = false
+                    uploadStatus = "FAILED"
+                    uploadMessage = "Usage access permission required before cloud sync"
+                    persistUploadStatusAsync(
+                        activeCredentials.participantId,
+                        uploadStatus,
+                        uploadMessage
+                    )
+                    return@launch
+                }
+
+                handedOffToUploader = true
+                SupabaseUploader.uploadToday(
+                    context = appContext,
+                    answers = currentAnswers.toList(),
+                    screenMinutes = currentScreenData.totalMinutes,
+                    appUsage = currentScreenData.appUsageMinutes,
+                    features = extractedFeatures
+                ) { success, msg ->
+                    uploadInFlightGuard.set(false)
+                    isUploading = false
+                    uploadStatus = if (success) "SYNCED" else "FAILED"
+                    uploadMessage = msg
+
+                    persistUploadStatusAsync(
+                        activeCredentials.participantId,
+                        uploadStatus,
+                        msg
+                    )
+                }
+            } catch (ce: CancellationException) {
+                if (!handedOffToUploader) {
+                    uploadInFlightGuard.set(false)
+                    isUploading = false
+                }
+                throw ce
+            } catch (_: Exception) {
+                if (!handedOffToUploader) {
+                    uploadInFlightGuard.set(false)
+                    isUploading = false
+                    uploadStatus = "FAILED"
+                    uploadMessage = "Failed to extract usage metrics. Local answers retained."
+                    persistUploadStatusAsync(
+                        activeCredentials.participantId,
+                        uploadStatus,
+                        uploadMessage
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitCheckIn() {
+        if (submitted || isSubmittingCheckIn) return
+        val activeCredentials = registeredCredentials
+        if (activeCredentials == null) {
+            page = "Registration"
+            return
+        }
+        val answersSnapshot = answers.toList()
+        if (!QuestionnaireStorage.isValidAnswers(answersSnapshot)) {
+            submissionError = "Please answer all nine questions before submitting."
+            return
+        }
+        if (!submitInFlightGuard.compareAndSet(false, true)) return
+
+        isSubmittingCheckIn = true
+        submissionError = null
+
+        coroutineScope.launch {
+            try {
+                val saveResult = withContext(Dispatchers.IO) {
+                    QuestionnaireStorage.saveSubmission(
+                        context = appContext,
+                        participantId = activeCredentials.participantId,
+                        answers = answersSnapshot
+                    )
+                }
+
+                when (saveResult) {
+                    is QuestionnaireSaveResult.Saved -> {
+                        submitted = true
+                        submissionError = null
+                        triggerUpload(answersSnapshot)
+                    }
+                    is QuestionnaireSaveResult.AlreadySubmitted -> {
+                        answers = saveResult.existingAnswers
+                        submitted = true
+                        submissionError = null
+                    }
+                    is QuestionnaireSaveResult.InvalidInput -> {
+                        submissionError = saveResult.reason
+                    }
+                    is QuestionnaireSaveResult.Failed -> {
+                        submissionError = saveResult.reason
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                submissionError = "Unable to save check-in responses locally. Please try again."
+            } finally {
+                isSubmittingCheckIn = false
+                submitInFlightGuard.set(false)
+            }
+        }
+    }
+
+    fun openQuestionnaire() {
+        submissionError = null
+        if (!submitted) {
+            questionIndex = questionIndex.coerceIn(0, questions.lastIndex)
+        }
+        page = "Questionnaire"
+        selectedTab = "Check-in"
+    }
+
+    fun navigateHomePreservingState() {
+        submissionError = null
+        page = "Home"
+        selectedTab = "Home"
+    }
+
+    // Automatically refresh screen-time and reload if local calendar date rolled over
     DisposableEffect(context) {
         val activity = context as? ComponentActivity
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                val resumedDate = QuestionnaireStorage.currentLocalDate()
+                if (resumedDate != currentDateKey && !isSubmittingCheckIn) {
+                    currentDateKey = resumedDate
+                    val restored = QuestionnaireStorage.restoreDashboardState(
+                        store = SharedPreferencesQuestionnaireStore(appContext),
+                        participantId = registeredCredentials?.participantId,
+                        today = resumedDate
+                    )
+                    answers = restored.answers
+                    submitted = restored.submitted
+                    uploadStatus = restored.uploadStatus
+                    uploadMessage = restored.uploadMessage
+                    questionIndex = 0
+                    submissionError = null
+                }
                 refreshScreenTime()
             }
         }
@@ -225,57 +421,18 @@ private fun DigitalWellbeingApp() {
         }
     }
 
-    fun triggerUpload(currentAnswers: List<Int>) {
-        if (isUploading) return
-        val activeCredentials = registeredCredentials
-        if (activeCredentials == null) {
-            uploadStatus = "FAILED"
-            uploadMessage = "Device is not registered. Complete participant registration before uploading."
-            return
-        }
-
-        val currentScreenData = ScreenTimeHelper.getTodayScreenTimeData(context)
-
-        if (currentScreenData.totalMinutes < 0L) {
-            uploadStatus = "FAILED"
-            uploadMessage = "Usage access permission required before cloud sync"
-            QuestionnaireStorage.saveUploadStatus(
-                context,
-                activeCredentials.participantId,
-                uploadStatus,
-                uploadMessage
-            )
-            return
-        }
-
-        isUploading = true
-        uploadStatus = "UPLOADING"
-        uploadMessage = "Syncing daily record with FedWell cloud..."
-
-        val behaviouralFeatures =
-            BehaviouralFeatureExtractor.extractToday(context)
-
-        SupabaseUploader.uploadToday(
-            context = context,
-            answers = currentAnswers,
-            screenMinutes = currentScreenData.totalMinutes,
-            appUsage = currentScreenData.appUsageMinutes,
-            features = behaviouralFeatures
-        ) { success, msg ->
-            isUploading = false
-            uploadStatus = if (success) "SYNCED" else "FAILED"
-            uploadMessage = msg
-
-            QuestionnaireStorage.saveUploadStatus(
-                context,
-                activeCredentials.participantId,
-                uploadStatus,
-                msg
-            )
+    BackHandler(enabled = page == "Questionnaire" || page == "Insights") {
+        when (page) {
+            "Insights" -> navigateHomePreservingState()
+            "Questionnaire" -> {
+                if (submitted || questionIndex <= 0) {
+                    navigateHomePreservingState()
+                } else {
+                    questionIndex--
+                }
+            }
         }
     }
-
-    var selectedTab by remember { mutableStateOf("Home") }
 
     MaterialTheme {
         Scaffold(
@@ -285,7 +442,7 @@ private fun DigitalWellbeingApp() {
                     NavigationBar(containerColor = Color.White) {
                         NavigationBarItem(
                             selected = selectedTab == "Home",
-                            onClick = { selectedTab = "Home"; page = "Home" },
+                            onClick = { navigateHomePreservingState() },
                             icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
                             label = { Text("Home") }
                         )
@@ -297,12 +454,7 @@ private fun DigitalWellbeingApp() {
                         )
                         NavigationBarItem(
                             selected = false,
-                            onClick = {
-                                selectedTab = "Check-in"
-                                questionIndex = 0
-                                submitted = false
-                                page = "Questionnaire"
-                            },
+                            onClick = { openQuestionnaire() },
                             icon = {
                                 Icon(Icons.Default.Assignment, contentDescription = "Check-in")
                             },
@@ -324,55 +476,60 @@ private fun DigitalWellbeingApp() {
                         onRegistrationSuccess = { creds ->
                             registeredCredentials = creds
                             storageError = null
-                            val savedForParticipant = QuestionnaireStorage.loadToday(
-                                context,
-                                creds.participantId
+                            val today = QuestionnaireStorage.currentLocalDate()
+                            currentDateKey = today
+                            val restored = QuestionnaireStorage.restoreDashboardState(
+                                store = SharedPreferencesQuestionnaireStore(appContext),
+                                participantId = creds.participantId,
+                                today = today
                             )
-                            answers = savedForParticipant ?: List(questions.size) { 0 }
-                            submitted = savedForParticipant != null
-                            val statusForParticipant = QuestionnaireStorage.loadUploadStatus(
-                                context,
-                                creds.participantId
-                            )
-                            uploadStatus = statusForParticipant.first
-                            uploadMessage = statusForParticipant.second
-                            selectedTab = "Home"
-                            page = "Home"
+                            answers = restored.answers
+                            submitted = restored.submitted
+                            uploadStatus = restored.uploadStatus
+                            uploadMessage = restored.uploadMessage
+                            questionIndex = 0
+                            submissionError = null
+                            navigateHomePreservingState()
                         }
                     )
                     "Questionnaire" -> QuestionnaireScreen(
                         questionIndex = questionIndex,
                         answers = answers,
                         submitted = submitted,
+                        isSubmitting = isSubmittingCheckIn,
+                        submissionError = submissionError,
+                        uploadStatus = uploadStatus,
+                        uploadMessage = uploadMessage,
+                        isUploading = isUploading,
+                        onRetryUpload = { triggerUpload(answers) },
                         onAnswer = { value ->
-                            answers = answers.toMutableList().also {
-                                it[questionIndex] = value
+                            if (!submitted && !isSubmittingCheckIn) {
+                                submissionError = null
+                                answers = answers.toMutableList().also {
+                                    it[questionIndex] = value
+                                }
                             }
                         },
                         onBack = {
-                            if (questionIndex > 0) questionIndex--
-                            else page = "Home"
+                            if (submitted || questionIndex <= 0) {
+                                navigateHomePreservingState()
+                            } else {
+                                submissionError = null
+                                questionIndex--
+                            }
                         },
                         onNext = {
-                            if (questionIndex < questions.lastIndex) questionIndex++
-                            else submitted = true
-                        },
-                        onFinish = {
-                            val participantId = registeredCredentials?.participantId
-                            if (participantId == null) {
-                                page = "Registration"
-                                return@QuestionnaireScreen
+                            if (!submitted && !isSubmittingCheckIn) {
+                                if (questionIndex < questions.lastIndex) {
+                                    questionIndex++
+                                } else {
+                                    submitCheckIn()
+                                }
                             }
-                            // Always preserve the answers locally first.
-                            QuestionnaireStorage.save(
-                                context = context,
-                                participantId = participantId,
-                                answers = answers
-                            )
-                            submitted = true
-                            triggerUpload(answers)
-                            page = "Home"
-                            selectedTab = "Home"
+                        },
+                        onBackToDashboard = {
+                            // Persistence and upload already completed on Submit; navigation only.
+                            navigateHomePreservingState()
                         }
                     )
                     "Insights" -> InsightsScreen(
@@ -383,11 +540,7 @@ private fun DigitalWellbeingApp() {
                         appUsage = screenTimeData.appUsageMinutes,
                         behaviouralFeatures = behaviouralFeatures,
                         metricsLoading = metricsLoading,
-                        onStart = {
-                            questionIndex = 0
-                            submitted = false
-                            page = "Questionnaire"
-                        }
+                        onStart = { openQuestionnaire() }
                     )
                     else -> HomeScreen(
                         participantCode = registeredCredentials?.participantCode.orEmpty(),
@@ -398,12 +551,7 @@ private fun DigitalWellbeingApp() {
                         uploadMessage = uploadMessage,
                         isUploading = isUploading,
                         onRetryUpload = { triggerUpload(answers) },
-                        onStart = {
-                            questionIndex = 0
-                            submitted = false
-                            page = "Questionnaire"
-                            selectedTab = "Check-in"
-                        },
+                        onStart = { openQuestionnaire() },
                         onInsights = {
                             page = "Insights"
                             selectedTab = "Insights"
@@ -622,13 +770,17 @@ private fun HomeScreen(
                                 )
                             }
                         }
-                        if (uploadStatus == "FAILED" && !isUploading) {
+                        if (uploadStatus != "SYNCED" && !isUploading) {
                             Spacer(Modifier.width(8.dp))
                             TextButton(
                                 onClick = onRetryUpload,
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Retry", fontWeight = FontWeight.Bold, color = Blue)
+                                Text(
+                                    text = if (uploadStatus == "FAILED") "Retry" else "Sync",
+                                    fontWeight = FontWeight.Bold,
+                                    color = Blue
+                                )
                             }
                         }
                     }
@@ -719,10 +871,16 @@ private fun QuestionnaireScreen(
     questionIndex: Int,
     answers: List<Int>,
     submitted: Boolean,
+    isSubmitting: Boolean,
+    submissionError: String?,
+    uploadStatus: String,
+    uploadMessage: String,
+    isUploading: Boolean,
+    onRetryUpload: () -> Unit,
     onAnswer: (Int) -> Unit,
     onBack: () -> Unit,
     onNext: () -> Unit,
-    onFinish: () -> Unit
+    onBackToDashboard: () -> Unit
 ) {
     if (submitted) {
         val habitual = score(answers, 0)
@@ -741,30 +899,100 @@ private fun QuestionnaireScreen(
             Spacer(Modifier.height(20.dp))
             Text("Check-in complete!", fontSize = 27.sp, fontWeight = FontWeight.Bold, color = Navy)
             Spacer(Modifier.height(8.dp))
-            Text("Thank you for contributing to the research.", color = Muted)
-            Spacer(Modifier.height(24.dp))
+            Text(
+                "Saved on this device. Today's check-in is read-only.",
+                color = Muted
+            )
+            Spacer(Modifier.height(20.dp))
             ScoreTile("Habitual checking", habitual)
             ScoreTile("Perceived overuse", overuse)
             ScoreTile("State FoMO", fomo)
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(14.dp))
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = when (uploadStatus) {
+                        "SYNCED" -> Color(0xFFE8F5E9)
+                        "FAILED" -> Color(0xFFFFEBEE)
+                        else -> Color(0xFFE8EEF8)
+                    }
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isUploading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = Blue
+                        )
+                    } else {
+                        Icon(
+                            imageVector = when (uploadStatus) {
+                                "SYNCED" -> Icons.Default.CloudDone
+                                "FAILED" -> Icons.Default.CloudOff
+                                else -> Icons.Default.CloudQueue
+                            },
+                            contentDescription = null,
+                            tint = when (uploadStatus) {
+                                "SYNCED" -> Green
+                                "FAILED" -> Color(0xFFD32F2F)
+                                else -> Blue
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                isUploading -> "Syncing with FedWell cloud..."
+                                uploadStatus == "SYNCED" -> "Daily record synced"
+                                uploadStatus == "FAILED" -> "Cloud sync failed (local copy saved)"
+                                else -> "Saved locally; pending sync"
+                            },
+                            color = Navy,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                        if (uploadMessage.isNotBlank()) {
+                            Text(uploadMessage, color = Muted, fontSize = 12.sp)
+                        }
+                    }
+                    if (uploadStatus != "SYNCED" && !isUploading) {
+                        TextButton(onClick = onRetryUpload) {
+                            Text(
+                                text = if (uploadStatus == "FAILED") "Retry" else "Sync",
+                                fontWeight = FontWeight.Bold,
+                                color = Blue
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
             Text(
                 "These are exploratory scores from this draft questionnaire, not a clinical assessment.",
                 color = Muted, fontSize = 12.sp
             )
-            Spacer(Modifier.height(24.dp))
-            Button(onClick = onFinish, modifier = Modifier.fillMaxWidth().height(54.dp)) {
+            Spacer(Modifier.height(22.dp))
+            Button(onClick = onBackToDashboard, modifier = Modifier.fillMaxWidth().height(54.dp)) {
                 Text("Back to dashboard")
             }
         }
     } else {
         val q = questions[questionIndex]
         val answeredCount = answers.count { it > 0 }
+        val isLastQuestion = questionIndex == questions.lastIndex
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 20.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, enabled = !isSubmitting) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                 }
                 Spacer(Modifier.width(6.dp))
@@ -784,6 +1012,22 @@ private fun QuestionnaireScreen(
                 color = Blue,
                 trackColor = Color(0xFFE1E7F0)
             )
+            if (!submissionError.isNullOrBlank()) {
+                Spacer(Modifier.height(16.dp))
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEE2E2)),
+                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = submissionError,
+                        color = Color(0xFF991B1B),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
             Spacer(Modifier.height(26.dp))
             Text(q.section, color = Purple, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
@@ -799,7 +1043,7 @@ private fun QuestionnaireScreen(
                 val selected = answers[questionIndex] == value
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                        .clickable { onAnswer(value) },
+                        .clickable(enabled = !isSubmitting) { onAnswer(value) },
                     shape = RoundedCornerShape(17.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = if (selected) Color(0xFFE8EDFF) else Color.White
@@ -832,19 +1076,36 @@ private fun QuestionnaireScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (questionIndex > 0) {
                     OutlinedButton(
-                        onClick = onBack, modifier = Modifier.weight(1f).height(52.dp),
+                        onClick = onBack,
+                        enabled = !isSubmitting,
+                        modifier = Modifier.weight(1f).height(52.dp),
                         shape = RoundedCornerShape(15.dp)
                     ) { Text("Back") }
                 }
+                val canAdvance = if (isLastQuestion) {
+                    QuestionnaireStorage.isValidAnswers(answers) && !isSubmitting
+                } else {
+                    answers[questionIndex] > 0 && !isSubmitting
+                }
                 Button(
                     onClick = onNext,
-                    enabled = answers[questionIndex] > 0,
+                    enabled = canAdvance,
                     modifier = Modifier.weight(1.5f).height(52.dp),
                     shape = RoundedCornerShape(15.dp)
                 ) {
-                    Text(if (questionIndex == questions.lastIndex) "Submit" else "Next")
-                    Spacer(Modifier.width(6.dp))
-                    Icon(Icons.Default.ArrowForward, null)
+                    if (isSubmitting && isLastQuestion) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Saving...")
+                    } else {
+                        Text(if (isLastQuestion) "Submit" else "Next")
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Default.ArrowForward, null)
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -1010,98 +1271,6 @@ private fun score(answers: List<Int>, start: Int): String {
     val values = answers.drop(start).take(3).filter { it > 0 }
     if (values.size < 3) return "—"
     return String.format(Locale.US, "%.2f", values.average())
-}
-private object QuestionnaireStorage {
-    private const val PREFS = "digital_wellbeing_prefs"
-    private const val KEY_ANSWERS = "daily_answers"
-    private const val KEY_DATE = "submission_date"
-    private const val KEY_PARTICIPANT_ID = "submission_participant_id"
-    private const val KEY_UPLOAD_STATUS = "daily_upload_status"
-    private const val KEY_UPLOAD_MESSAGE = "daily_upload_message"
-    private const val KEY_UPLOAD_DATE = "daily_upload_date"
-    private const val KEY_UPLOAD_PARTICIPANT_ID = "daily_upload_participant_id"
-
-    fun save(context: Context, participantId: String, answers: List<Int>) {
-        val today = java.text.SimpleDateFormat(
-            "yyyy-MM-dd",
-            java.util.Locale.US
-        ).format(java.util.Date())
-
-        val json = JSONArray()
-        answers.forEach { json.put(it) }
-
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_ANSWERS, json.toString())
-            .putString(KEY_DATE, today)
-            .putString(KEY_PARTICIPANT_ID, participantId)
-            .apply()
-    }
-
-    fun loadToday(context: Context, participantId: String): List<Int>? {
-        val prefs = context.getSharedPreferences(
-            PREFS,
-            Context.MODE_PRIVATE
-        )
-
-        val today = java.text.SimpleDateFormat(
-            "yyyy-MM-dd",
-            java.util.Locale.US
-        ).format(java.util.Date())
-
-        if (prefs.getString(KEY_PARTICIPANT_ID, null) != participantId) return null
-        if (prefs.getString(KEY_DATE, null) != today) return null
-
-        val raw = prefs.getString(KEY_ANSWERS, null) ?: return null
-
-        return try {
-            val json = JSONArray(raw)
-            if (json.length() != 9) return null
-
-            List(9) { index -> json.getInt(index) }
-                .takeIf { values -> values.all { it in 1..5 } }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    fun saveUploadStatus(
-        context: Context,
-        participantId: String,
-        status: String,
-        message: String
-    ) {
-        val today = java.text.SimpleDateFormat(
-            "yyyy-MM-dd",
-            java.util.Locale.US
-        ).format(java.util.Date())
-
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_UPLOAD_STATUS, status)
-            .putString(KEY_UPLOAD_MESSAGE, message)
-            .putString(KEY_UPLOAD_DATE, today)
-            .putString(KEY_UPLOAD_PARTICIPANT_ID, participantId)
-            .apply()
-    }
-
-    fun loadUploadStatus(context: Context, participantId: String): Pair<String, String> {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val today = java.text.SimpleDateFormat(
-            "yyyy-MM-dd",
-            java.util.Locale.US
-        ).format(java.util.Date())
-
-        if (prefs.getString(KEY_UPLOAD_PARTICIPANT_ID, null) != participantId ||
-            prefs.getString(KEY_UPLOAD_DATE, null) != today
-        ) {
-            return Pair("IDLE", "")
-        }
-
-        val status = prefs.getString(KEY_UPLOAD_STATUS, "IDLE") ?: "IDLE"
-        val message = prefs.getString(KEY_UPLOAD_MESSAGE, "") ?: ""
-        return Pair(status, message)
-    }
 }
 
 @Composable

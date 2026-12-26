@@ -11,17 +11,23 @@ class RegistrationUnitTest {
     private val validUuid = "550e8400-e29b-41d4-a716-446655440000"
 
     @Test
-    fun normalizeInviteCode_trimsWhitespaceWithoutChangingCase() {
+    fun normalizeInviteCode_trimsWhitespaceAndLowercasesHex() {
         val mixedCase = "  A1b2C3d4" + "0".repeat(56) + "\n\t "
         val normalized = RegistrationManager.normalizeInviteCode(mixedCase)
         assertEquals(64, normalized.length)
-        assertTrue(normalized.startsWith("A1b2C3d4"))
+        assertEquals(normalized.lowercase(), normalized)
+        assertTrue(normalized.startsWith("a1b2c3d4"))
     }
 
     @Test
-    fun isValidInviteCode_acceptsExactly64HexCharacters() {
+    fun isValidInviteCode_acceptsLowerUpperAndMixedCaseHexWithWhitespace() {
         assertTrue(RegistrationManager.isValidInviteCode(validHex64))
+        assertTrue(RegistrationManager.isValidInviteCode(validHex64.uppercase()))
         assertTrue(RegistrationManager.isValidInviteCode("  ${validHex64.uppercase()}  "))
+        val mixedCase = "A1b2C3d4E5f60718" + validHex64.substring(16)
+        assertTrue(RegistrationManager.isValidInviteCode(" $mixedCase\t"))
+        assertEquals(validHex64, RegistrationManager.normalizeInviteCode("  ${validHex64.uppercase()}  "))
+        assertEquals(validHex64, RegistrationManager.normalizeInviteCode(" $mixedCase "))
     }
 
     @Test

@@ -263,3 +263,26 @@ def test_optional_local_dataset_training_equivalence(tmp_path: Path) -> None:
             rtol=1e-12,
             atol=1e-12,
         )
+
+
+def test_training_and_evaluation_preserve_fractional_targets(tmp_path: Path) -> None:
+    df = _synthetic_training_df()
+    df["habitual_checking_score"] = [2.0000, 2.3333, 3.3333, 3.6667]
+    df["perceived_overuse_score"] = [4.6667, 1.3333, 2.6667, 1.0000]
+    df["state_fomo_score"] = [1.6667, 5.0000, 3.3333, 2.3333]
+
+    csv_path = _write_synthetic_csv(tmp_path, df)
+    out_dir = tmp_path / "fractional_run"
+
+    result = train_module.train_and_save(csv_path, out_dir, overwrite=False)
+    assert result.training_record_count == 4
+    assert result.training_participant_count == 3
+
+    # Check DummyRegressor retains exact fractional target means after full-dataset refit
+    dummy_art = joblib.load(result.artifact_paths["dummy_regressor"])
+    sample = df.drop(columns=["participant_code", "local_date", *TARGET_COLUMNS]).iloc[[0]]
+    pred_df = predict_from_artifact(dummy_art, sample).predictions
+
+    expected_means = df[list(TARGET_COLUMNS)].mean()
+    for target in TARGET_COLUMNS:
+        assert pred_df.loc[0, target] == pytest.approx(float(expected_means[target]), abs=1e-12)

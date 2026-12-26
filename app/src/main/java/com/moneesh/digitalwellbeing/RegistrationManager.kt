@@ -9,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,13 +38,13 @@ object RegistrationManager {
     private const val REGISTER_URL =
         "https://hcqbyyjyviphxhijhtwd.supabase.co/functions/v1/register-participant"
 
-    private val INVITE_CODE_REGEX = Regex("^[0-9a-fA-F]{64}$")
+    private val INVITE_CODE_REGEX = Regex("^[0-9a-f]{64}$")
     private val DEVICE_TOKEN_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
     private val executor = Executors.newSingleThreadExecutor()
     private val registrationInFlight = AtomicBoolean(false)
 
-    fun normalizeInviteCode(rawCode: String): String = rawCode.trim()
+    fun normalizeInviteCode(rawCode: String): String = rawCode.trim().lowercase(Locale.ROOT)
 
     fun isValidInviteCode(rawCode: String): Boolean {
         val normalized = normalizeInviteCode(rawCode)

@@ -113,3 +113,35 @@ def test_session_consistency_emits_diagnostic_warning_only() -> None:
     report = validate_dataframe(df)
     assert report.is_valid
     assert len(report.warnings) >= 2
+
+
+def test_fractional_questionnaire_scores_pass_validation() -> None:
+    row_a = _base_valid_row()
+    row_a["habitual_checking_score"] = 2.0000
+    row_a["perceived_overuse_score"] = 2.3333
+    row_a["state_fomo_score"] = 3.3333
+
+    row_b = _base_valid_row()
+    row_b["participant_code"] = "SYNTH-002"
+    row_b["habitual_checking_score"] = 3.6667
+    row_b["perceived_overuse_score"] = 4.6667
+    row_b["state_fomo_score"] = 1.0000
+
+    df = pd.DataFrame([row_a, row_b])
+    report = validate_dataframe(df)
+    assert report.is_valid
+    assert report.errors == []
+
+
+def test_fractional_questionnaire_score_out_of_range_fails() -> None:
+    row_low = _base_valid_row()
+    row_low["habitual_checking_score"] = 0.9999
+    low_report = validate_dataframe(pd.DataFrame([row_low]))
+    assert not low_report.is_valid
+    assert any("habitual_checking_score" in err for err in low_report.errors)
+
+    row_high = _base_valid_row()
+    row_high["state_fomo_score"] = 5.0001
+    high_report = validate_dataframe(pd.DataFrame([row_high]))
+    assert not high_report.is_valid
+    assert any("state_fomo_score" in err for err in high_report.errors)

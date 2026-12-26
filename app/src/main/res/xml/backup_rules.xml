@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <!-- Exclude encrypted credentials and participant questionnaire/sync storage from Android backups. -->
     <exclude domain="sharedpref" path="fedwell_secure_credentials.xml" />
+    <exclude domain="sharedpref" path="digital_wellbeing_prefs.xml" />
 </full-backup-content>

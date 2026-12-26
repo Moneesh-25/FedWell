@@ -3,8 +3,9 @@ package com.moneesh.digitalwellbeing
 import android.content.Context
 import android.os.Handler
 import android.util.Log
-import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -12,7 +13,6 @@ import java.net.UnknownHostException
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.Executors
-import kotlin.math.roundToInt
 
 object SupabaseUploader {
 
@@ -23,6 +23,120 @@ object SupabaseUploader {
 
     private val executor = Executors.newSingleThreadExecutor()
 
+    internal fun validateQuestionnaireAnswers(answers: List<Int>) {
+        require(answers.size == 9 && answers.all { it in 1..5 }) {
+            "Please complete all nine questions first."
+        }
+    }
+
+    internal fun calculateCategoryScore(answers: List<Int>, startIndex: Int): Double {
+        validateQuestionnaireAnswers(answers)
+        require(startIndex in 0..6) {
+            "Invalid questionnaire subscale start index: $startIndex"
+        }
+        val slice = answers.subList(startIndex, startIndex + 3)
+        val sum = BigDecimal.valueOf(slice.sum().toLong())
+        return sum.divide(BigDecimal.valueOf(3L), 4, RoundingMode.HALF_UP).toDouble()
+    }
+
+    internal fun buildUploadPayloadJson(
+        localDate: String,
+        timezoneId: String,
+        answers: List<Int>,
+        effectiveScreenMinutes: Long,
+        appUsage: Map<String, Int>,
+        features: BehaviouralFeatures?
+    ): String {
+        validateQuestionnaireAnswers(answers)
+        require(effectiveScreenMinutes in 0L..1440L) {
+            "Screen-time data is unavailable or invalid."
+        }
+
+        val habitualScore = calculateCategoryScore(answers, 0)
+        val overuseScore = calculateCategoryScore(answers, 3)
+        val fomoScore = calculateCategoryScore(answers, 6)
+
+        return buildString {
+            append("{\"records\":[{")
+            append("\"record_key\":")
+            appendJsonString("daily-$localDate")
+            append(",\"local_date\":")
+            appendJsonString(localDate)
+            append(",\"timezone\":")
+            appendJsonString(timezoneId)
+            append(",\"total_screen_minutes\":")
+            append(effectiveScreenMinutes.toInt())
+            append(",\"app_usage\":{")
+            var firstApp = true
+            appUsage.forEach { (pkg, minutes) ->
+                if (!firstApp) append(',')
+                firstApp = false
+                appendJsonString(pkg)
+                append(':')
+                append(minutes)
+            }
+            append('}')
+            append(",\"habitual_checking_score\":")
+            append(habitualScore)
+            append(",\"perceived_overuse_score\":")
+            append(overuseScore)
+            append(",\"state_fomo_score\":")
+            append(fomoScore)
+            append(",\"intervention_type\":null")
+            append(",\"intervention_followed\":null")
+
+            if (features != null) {
+                append(",\"unlock_count\":")
+                append(features.unlockCount)
+                append(",\"app_open_count\":")
+                append(features.appOpenCount)
+                append(",\"app_switch_count\":")
+                append(features.appSwitchCount)
+                append(",\"unique_apps_used\":")
+                append(features.uniqueAppsUsed)
+                append(",\"session_count\":")
+                append(features.sessionCount)
+                append(",\"average_session_seconds\":")
+                append(finiteOrZero(features.averageSessionSeconds))
+                append(",\"longest_session_seconds\":")
+                append(features.longestSessionSeconds)
+                append(",\"short_session_count\":")
+                append(features.shortSessionCount)
+                append(",\"average_session_gap_seconds\":")
+                append(finiteOrZero(features.averageSessionGapSeconds))
+                append(",\"night_usage_minutes\":")
+                append(features.nightUsageMinutes)
+            }
+            append("}]}")
+        }
+    }
+
+    private fun finiteOrZero(value: Double): Double = if (value.isFinite()) value else 0.0
+
+    private fun StringBuilder.appendJsonString(value: String) {
+        append('"')
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> {
+                    if (ch.code < 0x20) {
+                        append("\\u")
+                        append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        append(ch)
+                    }
+                }
+            }
+        }
+        append('"')
+    }
+
     fun uploadToday(
         context: Context,
         answers: List<Int>,
@@ -31,7 +145,8 @@ object SupabaseUploader {
         features: BehaviouralFeatures? = null,
         callback: (Boolean, String) -> Unit
     ) {
-        val deviceToken = when (val credentialState = SecureCredentialStorage.loadCredentials(context)) {
+        val appContext = context.applicationContext
+        val deviceToken = when (val credentialState = SecureCredentialStorage.loadCredentials(appContext)) {
             is CredentialLoadResult.Registered -> credentialState.credentials.deviceToken
             is CredentialLoadResult.Unregistered -> {
                 callback(false, "Device is not registered. Complete participant registration first.")
@@ -67,103 +182,21 @@ object SupabaseUploader {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone).toString()
         val savedAnswers = answers.toList()
+        val savedAppUsage = effectiveAppUsage.toMap()
 
         executor.execute {
 
             var connection: HttpURLConnection? = null
 
             try {
-
-                fun categoryScore(startIndex: Int): Int {
-                    return savedAnswers
-                        .subList(startIndex, startIndex + 3)
-                        .average()
-                        .roundToInt()
-                        .coerceIn(1, 5)
-                }
-
-                val appUsageJson = JSONObject()
-
-                effectiveAppUsage.forEach { (pkg, minutes) ->
-                    appUsageJson.put(pkg, minutes)
-                }
-
-                val record = JSONObject().apply {
-
-                    // Existing daily record fields
-                    put("record_key", "daily-$today")
-                    put("local_date", today)
-                    put("timezone", zone.id)
-
-                    put(
-                        "total_screen_minutes",
-                        effectiveScreenMinutes.toInt()
-                    )
-
-                    put("app_usage", appUsageJson)
-
-                    // Questionnaire scores
-                    put(
-                        "habitual_checking_score",
-                        categoryScore(0)
-                    )
-
-                    put(
-                        "perceived_overuse_score",
-                        categoryScore(3)
-                    )
-
-                    put(
-                        "state_fomo_score",
-                        categoryScore(6)
-                    )
-
-                    put("intervention_type", JSONObject.NULL)
-                    put("intervention_followed", JSONObject.NULL)
-
-                    // New behavioural and session features
-                    if (features != null) {
-
-                        put("unlock_count", features.unlockCount)
-
-                        put("app_open_count", features.appOpenCount)
-
-                        put("app_switch_count", features.appSwitchCount)
-
-                        put("unique_apps_used", features.uniqueAppsUsed)
-
-                        put("session_count", features.sessionCount)
-
-                        put(
-                            "average_session_seconds",
-                            features.averageSessionSeconds
-                        )
-
-                        put(
-                            "longest_session_seconds",
-                            features.longestSessionSeconds
-                        )
-
-                        put(
-                            "short_session_count",
-                            features.shortSessionCount
-                        )
-
-                        put(
-                            "average_session_gap_seconds",
-                            features.averageSessionGapSeconds
-                        )
-
-                        put(
-                            "night_usage_minutes",
-                            features.nightUsageMinutes
-                        )
-                    }
-                }
-
-                val payload = JSONObject().apply {
-                    put("records", JSONArray().put(record))
-                }
+                val payloadJson = buildUploadPayloadJson(
+                    localDate = today,
+                    timezoneId = zone.id,
+                    answers = savedAnswers,
+                    effectiveScreenMinutes = effectiveScreenMinutes,
+                    appUsage = savedAppUsage,
+                    features = features
+                )
 
                 connection =
                     (URL(FUNCTION_URL).openConnection()
@@ -186,10 +219,7 @@ object SupabaseUploader {
                     }
 
                 connection.outputStream.use { output ->
-                    output.write(
-                        payload.toString()
-                            .toByteArray(Charsets.UTF_8)
-                    )
+                    output.write(payloadJson.toByteArray(Charsets.UTF_8))
                 }
 
                 val status = connection.responseCode
@@ -241,7 +271,7 @@ object SupabaseUploader {
                             "featuresIncluded=${features != null}"
                 )
 
-                Handler(context.mainLooper).post {
+                Handler(appContext.mainLooper).post {
                     callback(success, message)
                 }
 
@@ -249,7 +279,7 @@ object SupabaseUploader {
 
                 Log.e(TAG, "Supabase host unreachable")
 
-                Handler(context.mainLooper).post {
+                Handler(appContext.mainLooper).post {
                     callback(
                         false,
                         "Upload failed: Supabase host unreachable."
@@ -260,7 +290,7 @@ object SupabaseUploader {
 
                 Log.e(TAG, "Connection timed out")
 
-                Handler(context.mainLooper).post {
+                Handler(appContext.mainLooper).post {
                     callback(
                         false,
                         "Upload timed out. Check internet connection."
@@ -274,7 +304,7 @@ object SupabaseUploader {
                     "Upload exception: ${e.javaClass.simpleName}"
                 )
 
-                Handler(context.mainLooper).post {
+                Handler(appContext.mainLooper).post {
                     callback(
                         false,
                         "Upload failed. Local answers retained."

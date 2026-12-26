@@ -2,9 +2,9 @@
 
 This directory contains the reproducible backend backup for the **FedWell (Federated Wellbeing)** Android research prototype.
 
-> **Baseline Notice:** [20261214000000_fedwell_baseline.sql](schema/20261214000000_fedwell_baseline.sql) is a manually reconstructed, schema-only **reference schema snapshot** derived from verified production metadata retrieved on **14 December 2026**. It is **not** a complete PostgreSQL database dump (`pg_dump`), contains no participant records or credentials, is **not** a historical sequence of incremental migrations, and is **not** an executable production migration (stored under `supabase/schema/` rather than `supabase/migrations/`).
+> **Baseline & Schema History Notice:** [20261214000000_fedwell_baseline.sql](schema/20261214000000_fedwell_baseline.sql) is the preserved, unmodified historical baseline snapshot retrieved on **14 December 2026** (which declared questionnaire scores as `integer` and omitted `public.ml_dataset`). [20261225000000_questionnaire_decimal_scores.sql](schema/20261225000000_questionnaire_decimal_scores.sql) records the subsequent production migration converting the three questionnaire score columns to `numeric(5,4)` and recreating the 16-column `public.ml_dataset` view. Both files live under `supabase/schema/` (not `supabase/migrations/`) so they are not executed automatically.
 
-> **Deployment & Production Warning:** **Do NOT apply** `20261214000000_fedwell_baseline.sql` to the existing production Supabase database. Automatic production deployment is currently disabled in the Supabase dashboard. Future incremental migrations placed under `supabase/migrations/` must be reviewed and reconciled with the existing database before deployment, and this baseline must only be restored into an appropriate isolated, clean environment.
+> **Deployment & Production Warning:** **Do NOT apply** either script to the existing production Supabase database (the decimal score migration has already been applied manually and verified). Automatic production deployment remains disabled in the Supabase dashboard. Always deploy the updated `upload-records` Edge Function (accepting fractional scores in `[1, 5]`) alongside/after verifying the `numeric(5,4)` column migration.
 
 ---
 
@@ -32,7 +32,8 @@ supabase/
 │       └── index.ts
 ├── migrations/          (empty; reserved for future reconciled incremental migrations)
 └── schema/
-    └── 20261214000000_fedwell_baseline.sql
+    ├── 20261214000000_fedwell_baseline.sql
+    └── 20261225000000_questionnaire_decimal_scores.sql
 ```
 
 ---
@@ -78,9 +79,9 @@ Stores one daily snapshot per participant per local calendar date, combining scr
 | `timezone` | `text` | No | `'Asia/Kolkata'` | IANA timezone ID reported by the client |
 | `total_screen_minutes` | `integer` | No | — | Total daily foreground screen time in minutes (`>= 0`) |
 | `app_usage` | `jsonb` | No | `'{}'::jsonb` | Map of package names to foreground usage minutes |
-| `habitual_checking_score` | `integer` | Yes | `NULL` | Rounded Habitual Checking score (`1..5`) |
-| `perceived_overuse_score` | `integer` | Yes | `NULL` | Rounded Perceived Overuse score (`1..5`) |
-| `state_fomo_score` | `integer` | Yes | `NULL` | Rounded State FoMO score (`1..5`) |
+| `habitual_checking_score` | `numeric(5,4)` *(migrated from `integer`)* | Yes | `NULL` | Unrounded Habitual Checking score (`1..5`, 4 decimal places) |
+| `perceived_overuse_score` | `numeric(5,4)` *(migrated from `integer`)* | Yes | `NULL` | Unrounded Perceived Overuse score (`1..5`, 4 decimal places) |
+| `state_fomo_score` | `numeric(5,4)` *(migrated from `integer`)* | Yes | `NULL` | Unrounded State FoMO score (`1..5`, 4 decimal places) |
 | `intervention_type` | `text` | Yes | `NULL` | Placeholder for future intervention identifier |
 | `intervention_followed` | `boolean` | Yes | `NULL` | Placeholder for future intervention adherence flag |
 | `created_at` | `timestamptz` | No | `now()` | Record creation timestamp |
@@ -209,9 +210,10 @@ The baseline migration includes `CREATE SCHEMA IF NOT EXISTS extensions;` and `C
 
 ### Steps for an Isolated Environment
 
-1. Apply [20261214000000_fedwell_baseline.sql](schema/20261214000000_fedwell_baseline.sql) to the clean isolated database (for example via `psql -v ON_ERROR_STOP=1 -f supabase/schema/20261214000000_fedwell_baseline.sql`).
-2. Deploy `register-participant` and `upload-records` to the isolated project with `verify_jwt = false` per [config.toml](config.toml).
-3. Verify table counts, constraints, RLS state, and RPC execution using synthetic test invitations before any participant enrollment.
+1. Apply [20261214000000_fedwell_baseline.sql](schema/20261214000000_fedwell_baseline.sql) first to create the base tables, constraints, `register_participant` RPC, RLS, and role grants (via `psql -v ON_ERROR_STOP=1 -f supabase/schema/20261214000000_fedwell_baseline.sql`).
+2. Apply [20261225000000_questionnaire_decimal_scores.sql](schema/20261225000000_questionnaire_decimal_scores.sql) next to upgrade the three questionnaire score columns to `numeric(5,4)` and create the 16-column `public.ml_dataset` view (`WITH (security_invoker = true)`, `postgres` ownership, and reproduced live `postgres`/`service_role` `ALL` privileges `{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}`). Note: when upgrading a pre-existing database that already had `public.ml_dataset`, `DROP VIEW IF EXISTS public.ml_dataset RESTRICT` removes and recreates the dependent view transactionally; on a clean restore right after step 1, `IF EXISTS` handles the baseline snapshot's omission of `ml_dataset` cleanly.
+3. Deploy `register-participant` and `upload-records` (with finite `[1, 5]` decimal `validScore` support) to the isolated project with `verify_jwt = false` per [config.toml](config.toml). Note on deployment order: deploy the updated `upload-records` Edge Function before shipping Android builds that send fractional questionnaire scores, while maintaining backward compatibility for legacy integer clients.
+4. Verify table counts, constraints, RLS state, `ml_dataset` columns, and RPC execution using synthetic test invitations before any participant enrollment.
 
 ---
 
@@ -233,7 +235,8 @@ The following known limitations are documented for Phase 4 tracking and have **n
 2. **Duplicate synchronous feature extraction**: `MainActivity.kt` invokes `ScreenTimeHelper.getTodayScreenTimeData(context)` and then `BehaviouralFeatureExtractor.extractToday(context)` (which calls `ScreenTimeHelper.getTodayScreenTimeData(context)` again) synchronously on upload trigger.
 3. **Missing individual `app_usage` value validation**: `upload-records/index.ts` verifies that `app_usage` is a non-null, non-array object, but does not validate individual package keys or minute values inside the JSON object.
 4. **No `device_token_hash` index or uniqueness constraint**: `public.participants` currently lacks an explicit `UNIQUE` constraint or index on `device_token_hash`.
-5. **Integer questionnaire scores**: `habitual_checking_score`, `perceived_overuse_score`, and `state_fomo_score` are rounded to integers (`1..5`) rather than preserved as decimals.
+5. **Questionnaire item-level persistence & Edge Function sync**: Although `public.daily_records` and `upload-records` (`index.ts`) now support unrounded `numeric(5,4)` subscale scores, raw 9-item questionnaire responses (`q1..q9`) are not yet stored server-side, and live deployment of the updated `upload-records` function is required before shipping Android builds sending fractional scores.
+6. **Least-privilege hardening for `public.ml_dataset`**: The live production `ml_dataset` view currently grants `ALL` privileges (`arwdDxtm`) to `service_role`, reproduced faithfully in `20261225000000_questionnaire_decimal_scores.sql`. Restricting `service_role` on `public.ml_dataset` to `SELECT` only is documented as a separate future hardening task.
 6. **Partial-day snapshots**: Metrics reflect usage observed up to the moment of upload rather than guaranteed complete 24-hour day boundaries.
 7. **Missing consent-based collection boundaries**: No server-side or client-side consent version tracking or granular collection toggles exist yet.
 8. **Missing rate limiting**: Neither `register-participant` nor `upload-records` enforces IP, token, or invitation rate limiting or abuse protection.
